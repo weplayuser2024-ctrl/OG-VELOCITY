@@ -1,0 +1,1458 @@
+import crypto from 'crypto';
+import { and, desc, eq, inArray, or } from 'drizzle-orm';
+import { db, ensureTableWithAdminFallback, pool } from '../src/db/index.ts';
+import {
+  cpProposals,
+  cpRelationships,
+  gifts,
+  giftTransactions,
+  notifications,
+  profiles,
+  roomParticipants,
+  shopItems,
+  users,
+  vipMemberships,
+  voiceRooms,
+} from '../src/db/schema.ts';
+import { CP_LEVELS, getCpLevelInfo } from '../src/data/zayroData.ts';
+import { CpDomainError } from '../src/db/repository.ts';
+import type {
+  CpAnniversaryMilestone,
+  CpDashboardSnapshot,
+  CpGiftEntry,
+  CpGiftsResponse,
+  CpHistoryEntry,
+  CpLeaderboardEntry,
+  CpMomentItem,
+  CpPartnerMemberSummary,
+  CpTitleItem,
+  CpVoiceRoomSummary,
+} from '../src/types.ts';
+
+// =============================================================================
+// CONSTANTS & ANNIVERSARY / TITLE DEFINITIONS
+// =============================================================================
+const ANNIVERSARY_MILESTONES: Array<{ key: string; label: string; days: number }> = [
+  { key: 'day_1', label: 'Day 1 Bond', days: 1 },
+  { key: 'day_7', label: '7-Day Spark', days: 7 },
+  { key: 'day_30', label: '30-Day Promise', days: 30 },
+  { key: 'day_100', label: '100-Day Milestone', days: 100 },
+  { key: 'day_180', label: 'Half-Year Bond', days: 180 },
+  { key: 'day_365', label: '1st Anniversary', days: 365 },
+  { key: 'day_730', label: '2nd Anniversary', days: 730 },
+];
+
+const EXTRA_ANNIVERSARY_TITLES: Array<{
+  key: string;
+  name: string;
+  category: 'anniversary' | 'charm';
+  minDays?: number;
+  minCharm?: number;
+  requirementLabel: string;
+  accentColor: string;
+}> = [
+  {
+    key: 'anniv_7d',
+    name: 'Weeklong Hearts',
+    category: 'anniversary',
+    minDays: 7,
+    requirementLabel: '7 Days Together',
+    accentColor: '#38BDF8',
+  },
+  {
+    key: 'anniv_30d',
+    name: 'Moonlit Duo',
+    category: 'anniversary',
+    minDays: 30,
+    requirementLabel: '30 Days Together',
+    accentColor: '#818CF8',
+  },
+  {
+    key: 'anniv_100d',
+    name: 'Century Pair',
+    category: 'anniversary',
+    minDays: 100,
+    requirementLabel: '100 Days Together',
+    accentColor: '#EC4899',
+  },
+  {
+    key: 'anniv_365d',
+    name: 'Everlasting Vow',
+    category: 'anniversary',
+    minDays: 365,
+    requirementLabel: '365 Days Together',
+    accentColor: '#F59E0B',
+  },
+  {
+    key: 'charm_50k',
+    name: 'Radiant Pair',
+    category: 'charm',
+    minCharm: 50_000,
+    requirementLabel: '50,000 CP Charm',
+    accentColor: '#2DD4BF',
+  },
+  {
+    key: 'charm_250k',
+    name: 'Sovereign Hearts',
+    category: 'charm',
+    minCharm: 250_000,
+    requirementLabel: '250,000 CP Charm',
+    accentColor: '#F472B6',
+  },
+];
+
+// =============================================================================
+// RUNTIME TABLE BOOTSTRAP (SAFE & IDEMPOTENT)
+// =============================================================================
+let cpTablesEnsuredPromise: Promise<void> | null = null;
+
+export async function ensureCpCoupleTables(): Promise<void> {
+  if (cpTablesEnsuredPromise) return cpTablesEnsuredPromise;
+  cpTablesEnsuredPromise = (async () => {
+    await ensureTableWithAdminFallback(
+      'cp_history_events',
+      `CREATE TABLE IF NOT EXISTS public.cp_history_events (
+        id BIGSERIAL PRIMARY KEY,
+        relationship_id TEXT,
+        actor_uid TEXT NOT NULL,
+        partner_uid TEXT,
+        event_type TEXT NOT NULL,
+        title TEXT NOT NULL,
+        detail TEXT NOT NULL DEFAULT '',
+        metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+      CREATE INDEX IF NOT EXISTS cp_history_events_actor_idx ON public.cp_history_events (actor_uid, created_at DESC);
+      CREATE INDEX IF NOT EXISTS cp_history_events_partner_idx ON public.cp_history_events (partner_uid, created_at DESC);
+      CREATE INDEX IF NOT EXISTS cp_history_events_rel_idx ON public.cp_history_events (relationship_id, created_at DESC);`
+    );
+
+    await ensureTableWithAdminFallback(
+      'cp_moments',
+      `CREATE TABLE IF NOT EXISTS public.cp_moments (
+        id TEXT PRIMARY KEY,
+        relationship_id TEXT NOT NULL,
+        author_uid TEXT NOT NULL,
+        media_type TEXT NOT NULL,
+        media_url TEXT NOT NULL,
+        caption TEXT NOT NULL DEFAULT '',
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+      CREATE INDEX IF NOT EXISTS cp_moments_rel_created_idx ON public.cp_moments (relationship_id, created_at DESC);`
+    );
+
+    await ensureTableWithAdminFallback(
+      'cp_anniversary_claims',
+      `CREATE TABLE IF NOT EXISTS public.cp_anniversary_claims (
+        id BIGSERIAL PRIMARY KEY,
+        relationship_id TEXT NOT NULL,
+        milestone_key TEXT NOT NULL,
+        claimed_by_uid TEXT NOT NULL,
+        days_together INTEGER NOT NULL DEFAULT 0,
+        claimed_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        UNIQUE (relationship_id, milestone_key)
+      );
+      CREATE INDEX IF NOT EXISTS cp_anniversary_claims_rel_idx ON public.cp_anniversary_claims (relationship_id);`
+    );
+
+    await ensureTableWithAdminFallback(
+      'cp_equipped_titles',
+      `CREATE TABLE IF NOT EXISTS public.cp_equipped_titles (
+        relationship_id TEXT NOT NULL,
+        user_uid TEXT NOT NULL,
+        title_key TEXT NOT NULL,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (relationship_id, user_uid)
+      );`
+    );
+  })().catch((err) => {
+    cpTablesEnsuredPromise = null;
+    throw err;
+  });
+  return cpTablesEnsuredPromise;
+}
+
+// =============================================================================
+// HELPERS
+// =============================================================================
+function computeDaysTogether(startedAt: Date | string | null | undefined): number {
+  if (!startedAt) return 0;
+  const startMs = new Date(startedAt).getTime();
+  if (!Number.isFinite(startMs)) return 0;
+  const diffMs = Math.max(0, Date.now() - startMs);
+  return Math.max(1, Math.floor(diffMs / 86_400_000) + 1);
+}
+
+export function validateSafeMediaUrl(rawUrl: string): string {
+  const trimmed = String(rawUrl || '').trim();
+  if (!trimmed || trimmed.length > 2048) {
+    throw new CpDomainError(400, 'Please upload a valid photo or video.');
+  }
+  const lower = trimmed.toLowerCase();
+  if (
+    lower.startsWith('javascript:') ||
+    lower.startsWith('data:') ||
+    lower.startsWith('vbscript:') ||
+    lower.startsWith('file:')
+  ) {
+    throw new CpDomainError(400, 'Unsupported media URL scheme.');
+  }
+  if (
+    trimmed.startsWith('/uploads/') ||
+    trimmed.startsWith('/api/media/') ||
+    trimmed.startsWith('/assets/')
+  ) {
+    return trimmed;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      throw new CpDomainError(400, 'Only HTTP/HTTPS media URLs are allowed.');
+    }
+    return parsed.toString();
+  } catch (err) {
+    if (err instanceof CpDomainError) throw err;
+    throw new CpDomainError(400, 'Invalid media URL.');
+  }
+}
+
+async function getActiveRelationshipRow(uid: string) {
+  const [rel] = await db
+    .select()
+    .from(cpRelationships)
+    .where(
+      and(
+        eq(cpRelationships.status, 'active'),
+        or(eq(cpRelationships.userAUid, uid), eq(cpRelationships.userBUid, uid))
+      )
+    )
+    .orderBy(desc(cpRelationships.startedAt))
+    .limit(1);
+  return rel ?? null;
+}
+
+async function getMemberSummaryMap(uids: string[]): Promise<Map<string, CpPartnerMemberSummary>> {
+  const unique = Array.from(new Set(uids.filter(Boolean)));
+  const map = new Map<string, CpPartnerMemberSummary>();
+  if (unique.length === 0) return map;
+
+  const [userRows, profileRows, vipRows] = await Promise.all([
+    db
+      .select({ uid: users.uid, publicId: users.publicId, lastSeenAt: users.lastSeenAt })
+      .from(users)
+      .where(inArray(users.uid, unique)),
+    db
+      .select({
+        userUid: profiles.userUid,
+        displayName: profiles.displayName,
+        photoUrl: profiles.photoUrl,
+        gender: profiles.gender,
+        equippedFrameId: profiles.equippedFrameId,
+        equippedRingId: profiles.equippedRingId,
+      })
+      .from(profiles)
+      .where(inArray(profiles.userUid, unique)),
+    db
+      .select({ userUid: vipMemberships.userUid, vipLevel: vipMemberships.vipLevel })
+      .from(vipMemberships)
+      .where(inArray(vipMemberships.userUid, unique)),
+  ]);
+
+  const profMap = new Map(profileRows.map((p) => [p.userUid, p]));
+  const vipMap = new Map(vipRows.map((v) => [v.userUid, v.vipLevel]));
+  const onlineThresholdMs = Date.now() - 5 * 60 * 1000;
+
+  for (const u of userRows) {
+    const p = profMap.get(u.uid);
+    const lastSeenMs = u.lastSeenAt ? new Date(u.lastSeenAt).getTime() : 0;
+    map.set(u.uid, {
+      uid: u.publicId,
+      publicId: u.publicId,
+      name: p?.displayName || u.publicId,
+      photoUrl: p?.photoUrl ?? null,
+      gender: p?.gender ?? null,
+      vipLevel: vipMap.get(u.uid) ?? 0,
+      equippedFrameId: p?.equippedFrameId ?? null,
+      equippedRingId: p?.equippedRingId ?? null,
+      isOnline: lastSeenMs >= onlineThresholdMs,
+    });
+  }
+  return map;
+}
+
+function buildTitlesCatalog(params: {
+  cpLevel: number;
+  cpCharm: number;
+  daysTogether: number;
+  selfEquippedKey: string | null;
+  partnerEquippedKey: string | null;
+}): CpTitleItem[] {
+  const items: CpTitleItem[] = [];
+  for (const tier of CP_LEVELS) {
+    const key = `cp_lv_${tier.level}`;
+    const unlocked = params.cpLevel >= tier.level;
+    items.push({
+      key,
+      name: tier.title,
+      category: 'level',
+      requirementLabel:
+        tier.minCharm === 0
+          ? `CP Lv.${tier.level} · Default`
+          : `CP Lv.${tier.level} · ${tier.minCharm.toLocaleString()} Charm`,
+      unlocked,
+      equipped: params.selfEquippedKey === key,
+      partnerEquipped: params.partnerEquippedKey === key,
+      accentColor: tier.level >= 7 ? '#F59E0B' : tier.level >= 4 ? '#EC4899' : '#22D3EE',
+    });
+  }
+  for (const extra of EXTRA_ANNIVERSARY_TITLES) {
+    const unlocked =
+      extra.category === 'anniversary'
+        ? params.daysTogether >= (extra.minDays ?? 9999)
+        : params.cpCharm >= (extra.minCharm ?? Number.MAX_SAFE_INTEGER);
+    items.push({
+      key: extra.key,
+      name: extra.name,
+      category: extra.category,
+      requirementLabel: extra.requirementLabel,
+      unlocked,
+      equipped: params.selfEquippedKey === extra.key,
+      partnerEquipped: params.partnerEquippedKey === extra.key,
+      accentColor: extra.accentColor,
+    });
+  }
+  return items;
+}
+
+// =============================================================================
+// HISTORY EVENT LOGGER
+// =============================================================================
+export async function logCpHistoryEvent(params: {
+  relationshipId?: string | null;
+  actorUid: string;
+  partnerUid?: string | null;
+  eventType: CpHistoryEntry['eventType'];
+  title: string;
+  detail: string;
+  metadata?: Record<string, unknown>;
+}): Promise<void> {
+  try {
+    await ensureCpCoupleTables();
+    await pool.query(
+      `INSERT INTO public.cp_history_events
+        (relationship_id, actor_uid, partner_uid, event_type, title, detail, metadata)
+       VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb)`,
+      [
+        params.relationshipId ?? null,
+        params.actorUid,
+        params.partnerUid ?? null,
+        params.eventType,
+        params.title.slice(0, 140),
+        params.detail.slice(0, 400),
+        JSON.stringify(params.metadata ?? {}),
+      ]
+    );
+  } catch (err) {
+    console.warn('[cpCoupleService] logCpHistoryEvent warning:', err);
+  }
+}
+
+export async function logCpGiftIfPartners(params: {
+  senderUid: string;
+  recipientUid: string;
+  giftName: string;
+  quantity: number;
+  charmAwarded: number;
+  coinsSpent: number;
+}): Promise<{ relationshipId: string } | null> {
+  if (params.senderUid === params.recipientUid) return null;
+  const rel = await getActiveRelationshipRow(params.senderUid);
+  if (!rel) return null;
+  const isPair =
+    (rel.userAUid === params.senderUid && rel.userBUid === params.recipientUid) ||
+    (rel.userAUid === params.recipientUid && rel.userBUid === params.senderUid);
+  if (!isPair) return null;
+
+  await logCpHistoryEvent({
+    relationshipId: rel.id,
+    actorUid: params.senderUid,
+    partnerUid: params.recipientUid,
+    eventType: 'gift_charm',
+    title: `Sent ${params.quantity}x ${params.giftName}`,
+    detail: `+${Number(params.charmAwarded || 0).toLocaleString()} CP Charm · ${Number(params.coinsSpent || 0).toLocaleString()} Coins`,
+    metadata: {
+      giftName: params.giftName,
+      quantity: params.quantity,
+      charmAwarded: params.charmAwarded,
+      coinsSpent: params.coinsSpent,
+    },
+  });
+  return { relationshipId: rel.id };
+}
+
+// =============================================================================
+// CANCEL OUTGOING CP PROPOSAL (SENDER ONLY)
+// =============================================================================
+export async function cancelCpProposalAtomic(params: {
+  actorUid: string;
+  proposalId: string;
+}): Promise<{
+  proposalId: string;
+  fromUidInternal: string;
+  toUidInternal: string;
+  ringName: string;
+}> {
+  await ensureCpCoupleTables();
+  const result = await db.transaction(async (tx) => {
+    const [proposal] = await tx
+      .select()
+      .from(cpProposals)
+      .where(eq(cpProposals.id, params.proposalId))
+      .for('update');
+
+    if (!proposal) {
+      throw new CpDomainError(404, 'CP proposal not found.');
+    }
+    if (proposal.fromUid !== params.actorUid) {
+      throw new CpDomainError(403, 'Only the sender can cancel this pending CP proposal.');
+    }
+    if (proposal.status !== 'pending') {
+      throw new CpDomainError(409, `CP proposal is already ${proposal.status}.`);
+    }
+
+    const now = new Date();
+    await tx
+      .update(cpProposals)
+      .set({ status: 'cancelled', respondedAt: now })
+      .where(eq(cpProposals.id, proposal.id));
+
+    const [senderProfile] = await tx
+      .select({ displayName: profiles.displayName })
+      .from(profiles)
+      .where(eq(profiles.userUid, proposal.fromUid))
+      .limit(1);
+
+    await tx.insert(notifications).values({
+      userUid: proposal.toUid,
+      type: 'cp',
+      title: 'CP Proposal Cancelled',
+      body: `${senderProfile?.displayName || 'Player'} cancelled their ${proposal.ringName} CP proposal.`,
+      metadata: { proposalId: proposal.id },
+    });
+
+    return {
+      proposalId: proposal.id,
+      fromUidInternal: proposal.fromUid,
+      toUidInternal: proposal.toUid,
+      ringName: proposal.ringName,
+    };
+  });
+
+  await logCpHistoryEvent({
+    actorUid: result.fromUidInternal,
+    partnerUid: result.toUidInternal,
+    eventType: 'proposal_cancelled',
+    title: 'CP Proposal Cancelled',
+    detail: `Cancelled outgoing ${result.ringName} request.`,
+    metadata: { proposalId: result.proposalId },
+  });
+
+  return result;
+}
+
+// =============================================================================
+// COUPLE VOICE ROOM LOOKUP
+// =============================================================================
+export async function getCpVoiceRoomInfo(
+  uid: string,
+  preloadedRel?: typeof cpRelationships.$inferSelect | null
+): Promise<CpVoiceRoomSummary | null> {
+  const rel = preloadedRel !== undefined ? preloadedRel : await getActiveRelationshipRow(uid);
+  if (!rel) return null;
+  const partnerUid = rel.userAUid === uid ? rel.userBUid : rel.userAUid;
+  const pairUids = [uid, partnerUid];
+
+  // Check if either partner is currently inside an active voice room first
+  const activePresence = await db
+    .select({ roomId: roomParticipants.roomId, userUid: roomParticipants.userUid })
+    .from(roomParticipants)
+    .where(inArray(roomParticipants.userUid, pairUids));
+
+  let candidateRoomIds = Array.from(new Set(activePresence.map((p) => p.roomId)));
+  let selectedRoom: typeof voiceRooms.$inferSelect | null = null;
+
+  if (candidateRoomIds.length > 0) {
+    const activeRooms = await db
+      .select()
+      .from(voiceRooms)
+      .where(and(eq(voiceRooms.status, 'active'), inArray(voiceRooms.id, candidateRoomIds)));
+    // Prefer a room owned by one of the partners, otherwise the first active room they're in
+    selectedRoom =
+      activeRooms.find((r) => r.ownerUid === uid || r.ownerUid === partnerUid) ??
+      activeRooms[0] ??
+      null;
+  }
+
+  // Fallback: active room owned by either partner
+  if (!selectedRoom) {
+    const ownedRooms = await db
+      .select()
+      .from(voiceRooms)
+      .where(and(eq(voiceRooms.status, 'active'), inArray(voiceRooms.ownerUid, pairUids)))
+      .orderBy(desc(voiceRooms.updatedAt))
+      .limit(1);
+    selectedRoom = ownedRooms[0] ?? null;
+  }
+
+  if (!selectedRoom) return null;
+
+  const participantRows = await db
+    .select()
+    .from(roomParticipants)
+    .where(eq(roomParticipants.roomId, selectedRoom.id));
+
+  const memberMap = await getMemberSummaryMap(participantRows.map((p) => p.userUid));
+  const members = participantRows.map((p) => {
+    const summary = memberMap.get(p.userUid);
+    return {
+      uid: summary?.publicId || p.userUid,
+      publicId: summary?.publicId || p.userUid,
+      name: summary?.name || p.displayName,
+      photoUrl: summary?.photoUrl ?? null,
+      role: p.role,
+      seatIndex: p.seatIndex ?? null,
+      isSpeaking: Boolean(p.isSpeaking),
+      isMuted: Boolean(p.isMuted),
+    };
+  });
+
+  return {
+    id: selectedRoom.id,
+    roomCode: selectedRoom.roomCode,
+    title: selectedRoom.title,
+    topic: selectedRoom.topic || '',
+    category: selectedRoom.category || 'Popular',
+    ownerUid: selectedRoom.ownerUid,
+    hostName: selectedRoom.hostName,
+    status: selectedRoom.status,
+    dpUrl: selectedRoom.dpUrl ?? null,
+    bgUrl: selectedRoom.bgUrl ?? null,
+    memberCount: members.length,
+    isPartnerInside: participantRows.some((p) => p.userUid === partnerUid),
+    isSelfInside: participantRows.some((p) => p.userUid === uid),
+    members,
+  };
+}
+
+// =============================================================================
+// DASHBOARD SNAPSHOT (100% REAL SERVER DATA)
+// =============================================================================
+export async function getCpDashboardSnapshot(uid: string): Promise<CpDashboardSnapshot> {
+  await ensureCpCoupleTables();
+  const rel = await getActiveRelationshipRow(uid);
+
+  const totalCouplesRes = await pool
+    .query<{ total: string }>(
+      `SELECT COUNT(*)::text AS total FROM public.cp_relationships WHERE status = 'active'`
+    )
+    .catch(() => ({ rows: [{ total: '0' }] }));
+  const totalActiveCouples = Number(totalCouplesRes.rows[0]?.total ?? 0);
+
+  if (!rel) {
+    return {
+      hasActiveCp: false,
+      relationshipId: null,
+      self: null,
+      partner: null,
+      ringNumber: 1,
+      ringName: 'Couple Bond Ring',
+      ringItemId: null,
+      ringImageUrl: null,
+      ringDescription: null,
+      ringPriceCoins: null,
+      cpCharm: 0,
+      cpLevel: 1,
+      cpLevelTitle: CP_LEVELS[0].title,
+      cpNextMinCharm: CP_LEVELS[1].minCharm,
+      cpProgressPercent: 0,
+      cpRank: null,
+      totalActiveCouples,
+      startedAt: null,
+      daysTogether: 0,
+      anniversary: {
+        milestones: [],
+        nextMilestone: null,
+        celebratableMilestone: null,
+        celebratedCount: 0,
+      },
+      equippedTitleKey: null,
+      equippedTitleName: null,
+      partnerEquippedTitleName: null,
+      counts: {
+        totalGifts: 0,
+        totalGiftCoins: 0,
+        totalMoments: 0,
+        unlockedTitles: 0,
+        historyEvents: 0,
+      },
+      coupleRoom: null,
+    };
+  }
+
+  const partnerUid = rel.userAUid === uid ? rel.userBUid : rel.userAUid;
+  const daysTogether = computeDaysTogether(rel.startedAt);
+  const levelInfo = getCpLevelInfo(rel.cpCharm);
+
+  const [
+    memberMap,
+    ringRows,
+    rankRes,
+    giftStatsRes,
+    momentsCountRes,
+    historyCountRes,
+    annivClaimsRes,
+    equippedTitlesRes,
+    coupleRoom,
+  ] = await Promise.all([
+    getMemberSummaryMap([uid, partnerUid]),
+    db
+      .select()
+      .from(shopItems)
+      .where(and(eq(shopItems.category, 'ring'), eq(shopItems.ringNumber, rel.ringNumber)))
+      .limit(1),
+    pool.query<{ rank: string }>(
+      `SELECT (COUNT(*) + 1)::text AS rank
+         FROM public.cp_relationships
+        WHERE status = 'active'
+          AND (cp_charm > $1 OR (cp_charm = $1 AND started_at < $2))`,
+      [rel.cpCharm, rel.startedAt]
+    ),
+    pool.query<{ cnt: string; coins: string }>(
+      `SELECT COUNT(*)::text AS cnt, COALESCE(SUM(coins_spent), 0)::text AS coins
+         FROM public.gift_transactions
+        WHERE (sender_uid = $1 AND recipient_uid = $2)
+           OR (sender_uid = $2 AND recipient_uid = $1)`,
+      [uid, partnerUid]
+    ),
+    pool.query<{ cnt: string }>(
+      `SELECT COUNT(*)::text AS cnt FROM public.cp_moments WHERE relationship_id = $1`,
+      [rel.id]
+    ),
+    pool.query<{ cnt: string }>(
+      `SELECT COUNT(*)::text AS cnt
+         FROM public.cp_history_events
+        WHERE relationship_id = $1 OR actor_uid = $2 OR partner_uid = $2`,
+      [rel.id, uid]
+    ),
+    pool.query<{ milestone_key: string; claimed_at: Date }>(
+      `SELECT milestone_key, claimed_at
+         FROM public.cp_anniversary_claims
+        WHERE relationship_id = $1`,
+      [rel.id]
+    ),
+    pool.query<{ user_uid: string; title_key: string }>(
+      `SELECT user_uid, title_key
+         FROM public.cp_equipped_titles
+        WHERE relationship_id = $1`,
+      [rel.id]
+    ),
+    getCpVoiceRoomInfo(uid, rel),
+  ]);
+
+  const claimedMap = new Map(
+    annivClaimsRes.rows.map((r) => [r.milestone_key, new Date(r.claimed_at).toISOString()])
+  );
+
+  const milestones: CpAnniversaryMilestone[] = ANNIVERSARY_MILESTONES.map((m) => ({
+    key: m.key,
+    label: m.label,
+    days: m.days,
+    reached: daysTogether >= m.days,
+    celebrated: claimedMap.has(m.key),
+    celebratedAt: claimedMap.get(m.key) ?? null,
+  }));
+
+  const nextMilestone = milestones.find((m) => !m.reached) ?? null;
+  const celebratableMilestone =
+    [...milestones].reverse().find((m) => m.reached && !m.celebrated) ?? null;
+
+  const selfTitleKey =
+    equippedTitlesRes.rows.find((r) => r.user_uid === uid)?.title_key ?? null;
+  const partnerTitleKey =
+    equippedTitlesRes.rows.find((r) => r.user_uid === partnerUid)?.title_key ?? null;
+
+  const titlesCatalog = buildTitlesCatalog({
+    cpLevel: levelInfo.level,
+    cpCharm: rel.cpCharm,
+    daysTogether,
+    selfEquippedKey: selfTitleKey,
+    partnerEquippedKey: partnerTitleKey,
+  });
+
+  const selfTitleObj = titlesCatalog.find((t) => t.key === selfTitleKey && t.unlocked) ?? null;
+  const partnerTitleObj =
+    titlesCatalog.find((t) => t.key === partnerTitleKey && t.unlocked) ?? null;
+
+  const selfSummary = memberMap.get(uid) ?? null;
+  const partnerSummary = memberMap.get(partnerUid) ?? null;
+  if (selfSummary) selfSummary.equippedTitleKey = selfTitleObj?.key ?? null;
+  if (partnerSummary) partnerSummary.equippedTitleKey = partnerTitleObj?.key ?? null;
+
+  const ringItem = ringRows[0] ?? null;
+
+  return {
+    hasActiveCp: true,
+    relationshipId: rel.id,
+    self: selfSummary,
+    partner: partnerSummary,
+    ringNumber: rel.ringNumber,
+    ringName: ringItem?.name || rel.ringName || 'Couple Bond Ring',
+    ringItemId: ringItem?.id ?? `ring-${rel.ringNumber}`,
+    ringImageUrl: ringItem?.imageUrl ?? null,
+    ringDescription: ringItem?.description ?? null,
+    ringPriceCoins: ringItem ? Number(ringItem.priceCoins) : null,
+    cpCharm: rel.cpCharm,
+    cpLevel: levelInfo.level,
+    cpLevelTitle: levelInfo.title,
+    cpNextMinCharm: levelInfo.nextMin,
+    cpProgressPercent: levelInfo.percent,
+    cpRank: Number(rankRes.rows[0]?.rank ?? 1),
+    totalActiveCouples,
+    startedAt: rel.startedAt.toISOString(),
+    daysTogether,
+    anniversary: {
+      milestones,
+      nextMilestone,
+      celebratableMilestone,
+      celebratedCount: claimedMap.size,
+    },
+    equippedTitleKey: selfTitleObj?.key ?? null,
+    equippedTitleName: selfTitleObj?.name ?? null,
+    partnerEquippedTitleName: partnerTitleObj?.name ?? null,
+    counts: {
+      totalGifts: Number(giftStatsRes.rows[0]?.cnt ?? 0),
+      totalGiftCoins: Number(giftStatsRes.rows[0]?.coins ?? 0),
+      totalMoments: Number(momentsCountRes.rows[0]?.cnt ?? 0),
+      unlockedTitles: titlesCatalog.filter((t) => t.unlocked).length,
+      historyEvents: Number(historyCountRes.rows[0]?.cnt ?? 0),
+    },
+    coupleRoom,
+  };
+}
+
+// =============================================================================
+// CP GIFTS (RECEIVED / GIVEN BETWEEN ACTIVE COUPLE)
+// =============================================================================
+export async function getCpGiftsForUser(uid: string): Promise<CpGiftsResponse> {
+  const rel = await getActiveRelationshipRow(uid);
+  if (!rel) {
+    return {
+      hasActiveCp: false,
+      totalCount: 0,
+      totalCoins: 0,
+      totalCharm: 0,
+      receivedCount: 0,
+      givenCount: 0,
+      received: [],
+      given: [],
+    };
+  }
+  const partnerUid = rel.userAUid === uid ? rel.userBUid : rel.userAUid;
+
+  const [txRows, memberMap] = await Promise.all([
+    db
+      .select()
+      .from(giftTransactions)
+      .where(
+        or(
+          and(
+            eq(giftTransactions.senderUid, uid),
+            eq(giftTransactions.recipientUid, partnerUid)
+          ),
+          and(
+            eq(giftTransactions.senderUid, partnerUid),
+            eq(giftTransactions.recipientUid, uid)
+          )
+        )
+      )
+      .orderBy(desc(giftTransactions.createdAt))
+      .limit(120),
+    getMemberSummaryMap([uid, partnerUid]),
+  ]);
+
+  const giftIds = Array.from(new Set(txRows.map((t) => t.giftId)));
+  const giftCatalogRows =
+    giftIds.length > 0
+      ? await db
+          .select({
+            id: gifts.id,
+            artworkUrl: gifts.artworkUrl,
+            primaryColor: gifts.primaryColor,
+            rarity: gifts.rarity,
+          })
+          .from(gifts)
+          .where(inArray(gifts.id, giftIds))
+      : [];
+  const giftMetaMap = new Map(giftCatalogRows.map((g) => [g.id, g]));
+
+  const received: CpGiftEntry[] = [];
+  const given: CpGiftEntry[] = [];
+  let totalCoins = 0;
+  let totalCharm = 0;
+
+  for (const row of txRows) {
+    const sender = memberMap.get(row.senderUid);
+    const recipient = memberMap.get(row.recipientUid);
+    const meta = giftMetaMap.get(row.giftId);
+    const direction: 'received' | 'given' = row.recipientUid === uid ? 'received' : 'given';
+    const coinsSpent = Number(row.coinsSpent ?? 0);
+    const charmAwarded = Number(row.charmAwarded ?? 0);
+    totalCoins += coinsSpent;
+    totalCharm += charmAwarded;
+
+    const entry: CpGiftEntry = {
+      id: row.id,
+      txId: row.txId,
+      giftId: row.giftId,
+      giftName: row.giftName,
+      giftArtworkUrl: meta?.artworkUrl ?? null,
+      giftPrimaryColor: meta?.primaryColor ?? null,
+      giftRarity: meta?.rarity ?? 'Standard',
+      quantity: row.quantity,
+      coinsSpent,
+      charmAwarded,
+      direction,
+      senderUid: sender?.publicId || row.senderUid,
+      senderName: sender?.name || 'Player',
+      senderPhotoUrl: sender?.photoUrl ?? null,
+      recipientUid: recipient?.publicId || row.recipientUid,
+      recipientName: recipient?.name || 'Player',
+      recipientPhotoUrl: recipient?.photoUrl ?? null,
+      customMessage: row.customMessage ?? null,
+      createdAt: row.createdAt.toISOString(),
+    };
+    if (direction === 'received') received.push(entry);
+    else given.push(entry);
+  }
+
+  return {
+    hasActiveCp: true,
+    totalCount: txRows.length,
+    totalCoins,
+    totalCharm,
+    receivedCount: received.length,
+    givenCount: given.length,
+    received,
+    given,
+  };
+}
+
+// =============================================================================
+// CP MOMENTS (PHOTOS & VIDEOS SCOPED STRICTLY TO ACTIVE COUPLE)
+// =============================================================================
+export async function getCpMoments(
+  uid: string,
+  filter: 'all' | 'photo' | 'video' = 'all'
+): Promise<{ hasActiveCp: boolean; moments: CpMomentItem[] }> {
+  await ensureCpCoupleTables();
+  const rel = await getActiveRelationshipRow(uid);
+  if (!rel) return { hasActiveCp: false, moments: [] };
+
+  const queryText =
+    filter === 'photo' || filter === 'video'
+      ? `SELECT id, relationship_id, author_uid, media_type, media_url, caption, created_at
+           FROM public.cp_moments
+          WHERE relationship_id = $1 AND media_type = $2
+          ORDER BY created_at DESC
+          LIMIT 100`
+      : `SELECT id, relationship_id, author_uid, media_type, media_url, caption, created_at
+           FROM public.cp_moments
+          WHERE relationship_id = $1
+          ORDER BY created_at DESC
+          LIMIT 100`;
+
+  const params = filter === 'photo' || filter === 'video' ? [rel.id, filter] : [rel.id];
+  const rows = await pool.query<{
+    id: string;
+    relationship_id: string;
+    author_uid: string;
+    media_type: 'photo' | 'video';
+    media_url: string;
+    caption: string;
+    created_at: Date;
+  }>(queryText, params);
+
+  const memberMap = await getMemberSummaryMap([rel.userAUid, rel.userBUid]);
+  const moments: CpMomentItem[] = rows.rows.map((r) => {
+    const author = memberMap.get(r.author_uid);
+    return {
+      id: r.id,
+      relationshipId: r.relationship_id,
+      authorUid: author?.publicId || r.author_uid,
+      authorPublicId: author?.publicId || r.author_uid,
+      authorName: author?.name || 'Partner',
+      authorPhotoUrl: author?.photoUrl ?? null,
+      isOwn: r.author_uid === uid,
+      mediaType: r.media_type === 'video' ? 'video' : 'photo',
+      mediaUrl: r.media_url,
+      caption: r.caption || '',
+      createdAt: new Date(r.created_at).toISOString(),
+    };
+  });
+
+  return { hasActiveCp: true, moments };
+}
+
+export async function createCpMoment(params: {
+  uid: string;
+  mediaType: 'photo' | 'video';
+  mediaUrl: string;
+  caption?: string;
+}): Promise<{ moment: CpMomentItem; partnerUidInternal: string }> {
+  await ensureCpCoupleTables();
+  const rel = await getActiveRelationshipRow(params.uid);
+  if (!rel) {
+    throw new CpDomainError(403, 'You need an active CP partner to post CP Moments.');
+  }
+  const partnerUid = rel.userAUid === params.uid ? rel.userBUid : rel.userAUid;
+  const mediaType: 'photo' | 'video' = params.mediaType === 'video' ? 'video' : 'photo';
+  const safeUrl = validateSafeMediaUrl(params.mediaUrl);
+  const caption = String(params.caption || '').trim().slice(0, 300);
+  const id = `cpm_${crypto.randomBytes(8).toString('hex')}`;
+
+  const inserted = await pool.query<{ created_at: Date }>(
+    `INSERT INTO public.cp_moments (id, relationship_id, author_uid, media_type, media_url, caption)
+     VALUES ($1, $2, $3, $4, $5, $6)
+     RETURNING created_at`,
+    [id, rel.id, params.uid, mediaType, safeUrl, caption]
+  );
+
+  const memberMap = await getMemberSummaryMap([params.uid]);
+  const author = memberMap.get(params.uid);
+
+  await logCpHistoryEvent({
+    relationshipId: rel.id,
+    actorUid: params.uid,
+    partnerUid,
+    eventType: 'moment_added',
+    title: mediaType === 'video' ? 'Shared a CP Video Moment' : 'Shared a CP Photo Moment',
+    detail: caption || (mediaType === 'video' ? 'Uploaded a new video memory.' : 'Uploaded a new photo memory.'),
+    metadata: { momentId: id, mediaType },
+  });
+
+  return {
+    partnerUidInternal: partnerUid,
+    moment: {
+      id,
+      relationshipId: rel.id,
+      authorUid: author?.publicId || params.uid,
+      authorPublicId: author?.publicId || params.uid,
+      authorName: author?.name || 'Partner',
+      authorPhotoUrl: author?.photoUrl ?? null,
+      isOwn: true,
+      mediaType,
+      mediaUrl: safeUrl,
+      caption,
+      createdAt: new Date(inserted.rows[0]?.created_at ?? Date.now()).toISOString(),
+    },
+  };
+}
+
+export async function deleteCpMoment(params: {
+  uid: string;
+  momentId: string;
+}): Promise<{ deletedId: string; partnerUidInternal: string }> {
+  await ensureCpCoupleTables();
+  const rel = await getActiveRelationshipRow(params.uid);
+  if (!rel) {
+    throw new CpDomainError(403, 'No active CP relationship found.');
+  }
+  const partnerUid = rel.userAUid === params.uid ? rel.userBUid : rel.userAUid;
+  const res = await pool.query<{ id: string; author_uid: string }>(
+    `SELECT id, author_uid FROM public.cp_moments WHERE id = $1 AND relationship_id = $2 LIMIT 1`,
+    [params.momentId, rel.id]
+  );
+  const row = res.rows[0];
+  if (!row) {
+    throw new CpDomainError(404, 'CP Moment not found.');
+  }
+  if (row.author_uid !== params.uid) {
+    throw new CpDomainError(403, 'You can only delete moments that you posted.');
+  }
+  await pool.query(`DELETE FROM public.cp_moments WHERE id = $1 AND relationship_id = $2`, [
+    row.id,
+    rel.id,
+  ]);
+  return { deletedId: row.id, partnerUidInternal: partnerUid };
+}
+
+// =============================================================================
+// CP TITLES (DERIVED FROM REAL LEVEL / DAYS / CHARM + EQUIPPERS)
+// =============================================================================
+export async function getCpTitles(uid: string): Promise<{
+  hasActiveCp: boolean;
+  titles: CpTitleItem[];
+  equippedTitleKey: string | null;
+}> {
+  await ensureCpCoupleTables();
+  const rel = await getActiveRelationshipRow(uid);
+  if (!rel) {
+    return {
+      hasActiveCp: false,
+      titles: buildTitlesCatalog({
+        cpLevel: 0,
+        cpCharm: 0,
+        daysTogether: 0,
+        selfEquippedKey: null,
+        partnerEquippedKey: null,
+      }),
+      equippedTitleKey: null,
+    };
+  }
+  const partnerUid = rel.userAUid === uid ? rel.userBUid : rel.userAUid;
+  const daysTogether = computeDaysTogether(rel.startedAt);
+  const levelInfo = getCpLevelInfo(rel.cpCharm);
+
+  const equippedRows = await pool.query<{ user_uid: string; title_key: string }>(
+    `SELECT user_uid, title_key FROM public.cp_equipped_titles WHERE relationship_id = $1`,
+    [rel.id]
+  );
+  const selfEquippedKey =
+    equippedRows.rows.find((r) => r.user_uid === uid)?.title_key ?? null;
+  const partnerEquippedKey =
+    equippedRows.rows.find((r) => r.user_uid === partnerUid)?.title_key ?? null;
+
+  const titles = buildTitlesCatalog({
+    cpLevel: levelInfo.level,
+    cpCharm: rel.cpCharm,
+    daysTogether,
+    selfEquippedKey,
+    partnerEquippedKey,
+  });
+
+  return {
+    hasActiveCp: true,
+    titles,
+    equippedTitleKey: selfEquippedKey,
+  };
+}
+
+export async function equipCpTitle(params: {
+  uid: string;
+  titleKey: string | null;
+}): Promise<{ equippedTitleKey: string | null; titleName: string | null; partnerUidInternal: string }> {
+  await ensureCpCoupleTables();
+  const rel = await getActiveRelationshipRow(params.uid);
+  if (!rel) {
+    throw new CpDomainError(403, 'You need an active CP partner to equip a CP Title.');
+  }
+  const partnerUid = rel.userAUid === params.uid ? rel.userBUid : rel.userAUid;
+
+  if (!params.titleKey) {
+    await pool.query(
+      `DELETE FROM public.cp_equipped_titles WHERE relationship_id = $1 AND user_uid = $2`,
+      [rel.id, params.uid]
+    );
+    return { equippedTitleKey: null, titleName: null, partnerUidInternal: partnerUid };
+  }
+
+  const daysTogether = computeDaysTogether(rel.startedAt);
+  const levelInfo = getCpLevelInfo(rel.cpCharm);
+  const catalog = buildTitlesCatalog({
+    cpLevel: levelInfo.level,
+    cpCharm: rel.cpCharm,
+    daysTogether,
+    selfEquippedKey: null,
+    partnerEquippedKey: null,
+  });
+  const target = catalog.find((t) => t.key === params.titleKey);
+  if (!target) {
+    throw new CpDomainError(404, 'CP Title not found.');
+  }
+  if (!target.unlocked) {
+    throw new CpDomainError(403, `Unlock requirement not met: ${target.requirementLabel}.`);
+  }
+
+  await pool.query(
+    `INSERT INTO public.cp_equipped_titles (relationship_id, user_uid, title_key, updated_at)
+     VALUES ($1, $2, $3, NOW())
+     ON CONFLICT (relationship_id, user_uid)
+     DO UPDATE SET title_key = EXCLUDED.title_key, updated_at = NOW()`,
+    [rel.id, params.uid, target.key]
+  );
+
+  await logCpHistoryEvent({
+    relationshipId: rel.id,
+    actorUid: params.uid,
+    partnerUid,
+    eventType: 'title_equipped',
+    title: `Equipped Title: ${target.name}`,
+    detail: `Active CP Title set to "${target.name}" (${target.requirementLabel}).`,
+    metadata: { titleKey: target.key, titleName: target.name },
+  });
+
+  return {
+    equippedTitleKey: target.key,
+    titleName: target.name,
+    partnerUidInternal: partnerUid,
+  };
+}
+
+// =============================================================================
+// CP ANNIVERSARY CELEBRATE (IDEMPOTENT)
+// =============================================================================
+export async function celebrateCpAnniversaryAtomic(params: {
+  uid: string;
+  milestoneKey?: string;
+}): Promise<{
+  milestone: CpAnniversaryMilestone;
+  alreadyCelebrated: boolean;
+  partnerUidInternal: string;
+}> {
+  await ensureCpCoupleTables();
+  const rel = await getActiveRelationshipRow(params.uid);
+  if (!rel) {
+    throw new CpDomainError(403, 'You need an active CP relationship to celebrate an anniversary.');
+  }
+  const partnerUid = rel.userAUid === params.uid ? rel.userBUid : rel.userAUid;
+  const daysTogether = computeDaysTogether(rel.startedAt);
+
+  const reachedMilestones = ANNIVERSARY_MILESTONES.filter((m) => daysTogether >= m.days);
+  if (reachedMilestones.length === 0) {
+    throw new CpDomainError(400, 'No anniversary milestone reached yet.');
+  }
+
+  const targetDef = params.milestoneKey
+    ? ANNIVERSARY_MILESTONES.find((m) => m.key === params.milestoneKey)
+    : reachedMilestones[reachedMilestones.length - 1];
+
+  if (!targetDef) {
+    throw new CpDomainError(404, 'Unknown anniversary milestone.');
+  }
+  if (daysTogether < targetDef.days) {
+    throw new CpDomainError(
+      400,
+      `${targetDef.label} unlocks after ${targetDef.days} days together (currently Day ${daysTogether}).`
+    );
+  }
+
+  const client = await pool.connect();
+  let insertedNew = false;
+  let claimedAtIso = new Date().toISOString();
+  try {
+    await client.query('BEGIN');
+    const ins = await client.query<{ id: number; claimed_at: Date }>(
+      `INSERT INTO public.cp_anniversary_claims (relationship_id, milestone_key, claimed_by_uid, days_together)
+       VALUES ($1, $2, $3, $4)
+       ON CONFLICT (relationship_id, milestone_key) DO NOTHING
+       RETURNING id, claimed_at`,
+      [rel.id, targetDef.key, params.uid, daysTogether]
+    );
+    if (ins.rows.length > 0) {
+      insertedNew = true;
+      claimedAtIso = new Date(ins.rows[0].claimed_at).toISOString();
+    } else {
+      const existing = await client.query<{ claimed_at: Date }>(
+        `SELECT claimed_at FROM public.cp_anniversary_claims WHERE relationship_id = $1 AND milestone_key = $2 LIMIT 1`,
+        [rel.id, targetDef.key]
+      );
+      if (existing.rows[0]) {
+        claimedAtIso = new Date(existing.rows[0].claimed_at).toISOString();
+      }
+    }
+    await client.query('COMMIT');
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
+
+  if (insertedNew) {
+    const memberMap = await getMemberSummaryMap([params.uid, partnerUid]);
+    const actorName = memberMap.get(params.uid)?.name || 'Your CP Partner';
+    await Promise.all([
+      db.insert(notifications).values([
+        {
+          userUid: partnerUid,
+          type: 'cp',
+          title: `CP Anniversary: ${targetDef.label}`,
+          body: `${actorName} celebrated your ${targetDef.label} (${daysTogether} days together)!`,
+          metadata: { relationshipId: rel.id, milestoneKey: targetDef.key, daysTogether },
+        },
+        {
+          userUid: params.uid,
+          type: 'cp',
+          title: `CP Anniversary: ${targetDef.label}`,
+          body: `You celebrated your ${targetDef.label} (${daysTogether} days together)!`,
+          metadata: { relationshipId: rel.id, milestoneKey: targetDef.key, daysTogether },
+        },
+      ]),
+      logCpHistoryEvent({
+        relationshipId: rel.id,
+        actorUid: params.uid,
+        partnerUid,
+        eventType: 'anniversary_celebrated',
+        title: `Celebrated ${targetDef.label}`,
+        detail: `Marked ${daysTogether} days together as a CP couple.`,
+        metadata: { milestoneKey: targetDef.key, daysTogether },
+      }),
+    ]);
+  }
+
+  return {
+    alreadyCelebrated: !insertedNew,
+    partnerUidInternal: partnerUid,
+    milestone: {
+      key: targetDef.key,
+      label: targetDef.label,
+      days: targetDef.days,
+      reached: true,
+      celebrated: true,
+      celebratedAt: claimedAtIso,
+    },
+  };
+}
+
+// =============================================================================
+// CP HISTORY (REAL CHRONOLOGICAL AUDIT LOG)
+// =============================================================================
+export async function getCpHistory(uid: string): Promise<{ events: CpHistoryEntry[] }> {
+  await ensureCpCoupleTables();
+  const activeRel = await getActiveRelationshipRow(uid);
+
+  const [loggedEventsRes, proposalRows, relRows] = await Promise.all([
+    pool.query<{
+      id: string;
+      event_type: CpHistoryEntry['eventType'];
+      title: string;
+      detail: string;
+      metadata: Record<string, unknown>;
+      created_at: Date;
+    }>(
+      `SELECT id::text, event_type, title, detail, metadata, created_at
+         FROM public.cp_history_events
+        WHERE actor_uid = $1 OR partner_uid = $1 ${activeRel ? 'OR relationship_id = $2' : ''}
+        ORDER BY created_at DESC
+        LIMIT 80`,
+      activeRel ? [uid, activeRel.id] : [uid]
+    ),
+    db
+      .select()
+      .from(cpProposals)
+      .where(or(eq(cpProposals.fromUid, uid), eq(cpProposals.toUid, uid)))
+      .orderBy(desc(cpProposals.createdAt))
+      .limit(30),
+    db
+      .select()
+      .from(cpRelationships)
+      .where(or(eq(cpRelationships.userAUid, uid), eq(cpRelationships.userBUid, uid)))
+      .orderBy(desc(cpRelationships.startedAt))
+      .limit(20),
+  ]);
+
+  const relatedUids = new Set<string>([uid]);
+  for (const p of proposalRows) {
+    relatedUids.add(p.fromUid);
+    relatedUids.add(p.toUid);
+  }
+  for (const r of relRows) {
+    relatedUids.add(r.userAUid);
+    relatedUids.add(r.userBUid);
+  }
+  const memberMap = await getMemberSummaryMap(Array.from(relatedUids));
+
+  const entries: CpHistoryEntry[] = [];
+  const seenKeys = new Set<string>();
+
+  for (const row of loggedEventsRes.rows) {
+    const meta = row.metadata || {};
+    const dedupeKey =
+      typeof meta.proposalId === 'string'
+        ? `${row.event_type}:${meta.proposalId}`
+        : `log:${row.id}`;
+    seenKeys.add(dedupeKey);
+    entries.push({
+      id: `evt_${row.id}`,
+      eventType: row.event_type,
+      title: row.title,
+      detail: row.detail,
+      createdAt: new Date(row.created_at).toISOString(),
+      metadata: meta,
+    });
+  }
+
+  // Backfill historical proposals & relationships that predate cp_history_events
+  for (const p of proposalRows) {
+    const otherUid = p.fromUid === uid ? p.toUid : p.fromUid;
+    const other = memberMap.get(otherUid);
+    const otherLabel = other ? `${other.name} (${other.publicId})` : otherUid;
+
+    const sentKey = `proposal_sent:${p.id}`;
+    if (!seenKeys.has(sentKey)) {
+      seenKeys.add(sentKey);
+      entries.push({
+        id: `prop_sent_${p.id}`,
+        eventType: 'proposal_sent',
+        title: p.fromUid === uid ? 'Sent CP Proposal' : 'Received CP Proposal',
+        detail: `${p.ringName} · ${p.fromUid === uid ? 'To' : 'From'} ${otherLabel}`,
+        createdAt: p.createdAt.toISOString(),
+      });
+    }
+    if (p.respondedAt && p.status !== 'pending') {
+      const evType: CpHistoryEntry['eventType'] =
+        p.status === 'accepted'
+          ? 'proposal_accepted'
+          : p.status === 'rejected'
+          ? 'proposal_rejected'
+          : 'proposal_cancelled';
+      const respKey = `${evType}:${p.id}`;
+      if (!seenKeys.has(respKey)) {
+        seenKeys.add(respKey);
+        entries.push({
+          id: `prop_resp_${p.id}`,
+          eventType: evType,
+          title:
+            p.status === 'accepted'
+              ? 'CP Proposal Accepted'
+              : p.status === 'rejected'
+              ? 'CP Proposal Declined'
+              : 'CP Proposal Cancelled',
+          detail: `${p.ringName} · ${otherLabel}`,
+          createdAt: p.respondedAt.toISOString(),
+        });
+      }
+    }
+  }
+
+  for (const r of relRows) {
+    const otherUid = r.userAUid === uid ? r.userBUid : r.userAUid;
+    const other = memberMap.get(otherUid);
+    const otherLabel = other ? `${other.name} (${other.publicId})` : otherUid;
+    const hasLoggedActivation = entries.some(
+      (e) =>
+        e.eventType === 'relationship_activated' &&
+        e.metadata?.relationshipId === r.id
+    );
+    if (!hasLoggedActivation) {
+      entries.push({
+        id: `rel_start_${r.id}`,
+        eventType: 'relationship_activated',
+        title: 'CP Bond Activated',
+        detail: `Bonded with ${otherLabel} using ${r.ringName}`,
+        createdAt: r.startedAt.toISOString(),
+      });
+    }
+    if (r.status === 'ended' && r.endedAt) {
+      const hasLoggedEnd = entries.some(
+        (e) =>
+          e.eventType === 'relationship_ended' &&
+          e.metadata?.relationshipId === r.id
+      );
+      if (!hasLoggedEnd) {
+        entries.push({
+          id: `rel_end_${r.id}`,
+          eventType: 'relationship_ended',
+          title: 'CP Bond Ended',
+          detail: `Ended CP bond with ${otherLabel} · Final Charm ${r.cpCharm.toLocaleString()}`,
+          createdAt: r.endedAt.toISOString(),
+        });
+      }
+    }
+  }
+
+  entries.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+  return { events: entries.slice(0, 100) };
+}
+
+// =============================================================================
+// CP LEADERBOARD (REAL ACTIVE COUPLES ONLY)
+// =============================================================================
+export async function getCpLeaderboard(
+  uid: string,
+  limit = 50
+): Promise<{ entries: CpLeaderboardEntry[]; myRank: number | null; totalCouples: number }> {
+  const safeLimit = Math.max(1, Math.min(100, Math.floor(limit)));
+  const activeRels = await db
+    .select()
+    .from(cpRelationships)
+    .where(eq(cpRelationships.status, 'active'))
+    .orderBy(desc(cpRelationships.cpCharm), cpRelationships.startedAt)
+    .limit(safeLimit);
+
+  const totalRes = await pool
+    .query<{ cnt: string }>(
+      `SELECT COUNT(*)::text AS cnt FROM public.cp_relationships WHERE status = 'active'`
+    )
+    .catch(() => ({ rows: [{ cnt: String(activeRels.length) }] }));
+  const totalCouples = Number(totalRes.rows[0]?.cnt ?? activeRels.length);
+
+  if (activeRels.length === 0) {
+    return { entries: [], myRank: null, totalCouples: 0 };
+  }
+
+  const allUids = activeRels.flatMap((r) => [r.userAUid, r.userBUid]);
+  const [memberMap, ringCatalog] = await Promise.all([
+    getMemberSummaryMap(allUids),
+    db.select().from(shopItems).where(eq(shopItems.category, 'ring')),
+  ]);
+
+  const ringByNumber = new Map<number, typeof shopItems.$inferSelect>();
+  for (const item of ringCatalog) {
+    if (typeof item.ringNumber === 'number' && !ringByNumber.has(item.ringNumber)) {
+      ringByNumber.set(item.ringNumber, item);
+    }
+  }
+
+  let myRank: number | null = null;
+  const entries: CpLeaderboardEntry[] = activeRels.map((rel, idx) => {
+    const rank = idx + 1;
+    const isMine = rel.userAUid === uid || rel.userBUid === uid;
+    if (isMine) myRank = rank;
+    const a = memberMap.get(rel.userAUid);
+    const b = memberMap.get(rel.userBUid);
+    const ring = ringByNumber.get(rel.ringNumber);
+    const lvl = getCpLevelInfo(rel.cpCharm);
+    return {
+      rank,
+      relationshipId: rel.id,
+      userA: {
+        publicId: a?.publicId || rel.userAUid,
+        name: a?.name || 'Player',
+        photoUrl: a?.photoUrl ?? null,
+        vipLevel: a?.vipLevel ?? 0,
+      },
+      userB: {
+        publicId: b?.publicId || rel.userBUid,
+        name: b?.name || 'Player',
+        photoUrl: b?.photoUrl ?? null,
+        vipLevel: b?.vipLevel ?? 0,
+      },
+      ringNumber: rel.ringNumber,
+      ringName: ring?.name || rel.ringName || 'Couple Bond Ring',
+      ringImageUrl: ring?.imageUrl ?? null,
+      cpCharm: rel.cpCharm,
+      cpLevel: lvl.level,
+      cpLevelTitle: lvl.title,
+      daysTogether: computeDaysTogether(rel.startedAt),
+      startedAt: rel.startedAt.toISOString(),
+      isCurrentUserCouple: isMine,
+    };
+  });
+
+  if (myRank === null) {
+    const myRel = await getActiveRelationshipRow(uid);
+    if (myRel) {
+      const rankRes = await pool.query<{ rank: string }>(
+        `SELECT (COUNT(*) + 1)::text AS rank
+           FROM public.cp_relationships
+          WHERE status = 'active'
+            AND (cp_charm > $1 OR (cp_charm = $1 AND started_at < $2))`,
+        [myRel.cpCharm, myRel.startedAt]
+      );
+      myRank = Number(rankRes.rows[0]?.rank ?? 0) || null;
+    }
+  }
+
+  return { entries, myRank, totalCouples };
+}

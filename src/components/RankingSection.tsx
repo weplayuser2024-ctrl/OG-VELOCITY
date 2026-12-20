@@ -1,41 +1,44 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  Calendar,
   ChevronLeft,
-  Clock,
   Crown,
+  Flag,
   Flame,
-  Gem,
-  Gift,
-  Globe,
   Heart,
-  HelpCircle,
   Home,
+  Sparkles,
   Trophy,
+  User,
   Users,
   X,
 } from 'lucide-react';
-import rankingCrestImg from '../assets/images/ranking_crest_1795594821854.jpg';
-import { VIP_TIERS, getVipNameStyle } from '../data/zayroData';
+import {
+  OFFICIAL_ADMIN_FRAME_ID,
+  OFFICIAL_ADMIN_FRAME_URL,
+  getVipNameStyle,
+  isOfficialAppAdminRole,
+} from '../data/zayroData';
 import { AvatarArt } from '../graphics/AvatarArt';
-import { RoomLevelBadgeArt, VipBadgeArt } from '../graphics/SpriteArtwork';
-import type { AvatarConfig, PublicUserProfile, RankingLeaderboardRow, VoiceRoom } from '../types';
+import {
+  RelationshipTagSpriteArt,
+  RoomLevelBadgeArt,
+  StaffRoleBadge,
+  VipBadgeArt,
+} from '../graphics/SpriteArtwork';
+import { resolveAssetUrl } from '../utils/assetUrl';
+import { formatCompactNumber } from '../utils/numberFormat';
+import { apiFetch } from '../utils/apiClient';
+import { ogRealtime } from '../utils/realtimeClient';
+import type {
+  AvatarConfig,
+  PublicUserProfile,
+  RankingLeaderboardRow,
+  RankingMyRankSummary,
+  VoiceRoom,
+} from '../types';
 
-type RankingCategory = 'Popularity' | 'VIP' | 'Room' | 'BFF' | 'Gifts';
-type RankingPeriod = 'Today' | 'Yesterday' | 'Celebrity' | 'Annual' | 'Global';
-
-interface LeaderboardRow {
-  rank: number;
-  uid: string;
-  name: string;
-  vipLevel: number;
-  score: number;
-  avatar: AvatarConfig;
-  roomId?: string;
-  roomTitle?: string;
-  roomLevel?: number;
-  tagText?: string;
-}
+type RankingCategory = 'Popularity' | 'VIP' | 'Couple' | 'Room' | 'BFF' | 'Fans';
+type RankingPeriod = 'Today' | 'Yesterday' | 'This Week' | 'Celebrity';
 
 interface RankingSectionProps {
   userProfile: AvatarConfig;
@@ -52,137 +55,265 @@ interface RankingSectionProps {
   onGetGifts: () => void;
 }
 
-const CATEGORIES: Array<{ id: RankingCategory; label: string; icon: React.ReactNode }> = [
-  { id: 'Popularity', label: 'Popularity', icon: <Flame className="h-3.5 w-3.5 text-amber-300" /> },
-  { id: 'VIP', label: 'VIP', icon: <Gem className="h-3.5 w-3.5 text-sky-300" /> },
-  { id: 'Room', label: 'Room', icon: <Home className="h-3.5 w-3.5 text-indigo-300" /> },
-  { id: 'BFF', label: 'BFF', icon: <Users className="h-3.5 w-3.5 text-cyan-300" /> },
-  { id: 'Gifts', label: 'Gifts', icon: <Gift className="h-3.5 w-3.5 text-rose-300" /> },
+const CATEGORIES: Array<{
+  id: RankingCategory;
+  api: string;
+  desc: string;
+}> = [
+  { id: 'Popularity', api: 'popularity', desc: 'Charm points earned from gifts & community love' },
+  { id: 'VIP', api: 'vip', desc: 'Top VIP supporters ranked by coin spend & prestige' },
+  { id: 'Couple', api: 'couple', desc: 'Strongest CP pairs ranked by Couple points & level' },
+  { id: 'Room', api: 'room', desc: 'Most active Voice Rooms ranked by Room XP & level' },
+  { id: 'BFF', api: 'bff', desc: 'Top BFF & Relationship Tag bonds by bond points' },
+  { id: 'Fans', api: 'fans', desc: 'Most supported creators by friends & unique fans' },
 ];
 
-const PERIODS: Array<{ id: RankingPeriod; icon: React.ReactNode }> = [
-  { id: 'Today', icon: <Calendar className="h-3 w-3" /> },
-  { id: 'Yesterday', icon: <Clock className="h-3 w-3" /> },
-  { id: 'Celebrity', icon: <Crown className="h-3 w-3 text-pink-300" /> },
-  { id: 'Annual', icon: <Trophy className="h-3 w-3 text-amber-300" /> },
-  { id: 'Global', icon: <Globe className="h-3 w-3 text-cyan-300" /> },
+const PERIODS: Array<{ id: RankingPeriod; api: string }> = [
+  { id: 'Today', api: 'today' },
+  { id: 'Yesterday', api: 'yesterday' },
+  { id: 'This Week', api: 'week' },
+  { id: 'Celebrity', api: 'celebrity' },
 ];
 
-const CosmicPodiumCrown: React.FC<{
-  rank: 1 | 2 | 3;
-  avatar: AvatarConfig;
-  size: number;
-}> = ({ rank, avatar, size }) => {
-  const palette =
-    rank === 1
-      ? {
-          ring: 'linear-gradient(135deg, #FEF08A 0%, #F59E0B 50%, #D97706 100%)',
-          glow: '0 0 34px rgba(251, 191, 36, 0.8)',
-          medalBg: 'linear-gradient(145deg, #FEF08A, #D97706)',
-          medalBorder: '#FFFBEB',
-          medalText: '#451A03',
-          wingColor: '#FDE047',
-          crownFill: '#FACC15',
-        }
-      : rank === 2
-        ? {
-            ring: 'linear-gradient(135deg, #E0F2FE 0%, #60A5FA 50%, #2563EB 100%)',
-            glow: '0 0 28px rgba(96, 165, 250, 0.72)',
-            medalBg: 'linear-gradient(145deg, #E0F2FE, #2563EB)',
-            medalBorder: '#BAE6FD',
-            medalText: '#FFFFFF',
-            wingColor: '#93C5FD',
-            crownFill: '#E0F2FE',
-          }
-        : {
-            ring: 'linear-gradient(135deg, #FED7AA 0%, #FB7185 50%, #BE123C 100%)',
-            glow: '0 0 28px rgba(244, 63, 94, 0.7)',
-            medalBg: 'linear-gradient(145deg, #FDBA74, #E11D48)',
-            medalBorder: '#FFE4E6',
-            medalText: '#FFFFFF',
-            wingColor: '#FDA4AF',
-            crownFill: '#FDBA74',
-          };
+/* HD Sliced Row Card & Laurel Themes Cycling Across Ranks 4..50 (Exact Reference Parity) */
+const ROW_THEMES = [
+  {
+    bgSprite: '/assets/ranking/row_bg_blue.webp',
+    laurelSprite: '/assets/ranking/avatar_laurel_blue.webp',
+    scoreText: 'text-sky-200 drop-shadow-[0_0_8px_rgba(56,189,248,0.65)]',
+    subText: 'text-sky-200/75',
+  },
+  {
+    bgSprite: '/assets/ranking/row_bg_pink.webp',
+    laurelSprite: '/assets/ranking/avatar_laurel_pink.webp',
+    scoreText: 'text-pink-200 drop-shadow-[0_0_8px_rgba(244,114,182,0.65)]',
+    subText: 'text-pink-200/75',
+  },
+  {
+    bgSprite: '/assets/ranking/row_bg_gold.webp',
+    laurelSprite: '/assets/ranking/avatar_laurel_gold.webp',
+    scoreText: 'text-amber-200 drop-shadow-[0_0_8px_rgba(251,191,36,0.65)]',
+    subText: 'text-amber-200/75',
+  },
+  {
+    bgSprite: '/assets/ranking/row_bg_purple.webp',
+    laurelSprite: '/assets/ranking/avatar_laurel_purple.webp',
+    scoreText: 'text-violet-200 drop-shadow-[0_0_8px_rgba(192,132,252,0.65)]',
+    subText: 'text-violet-200/75',
+  },
+] as const;
+
+/* Exact Geometric Coordinates for the Sliced HD Podium Sprites */
+const PODIUM_CONFIG = {
+  1: {
+    sprite: '/assets/ranking/podium_1.webp',
+    aspect: '308 / 358',
+    holeLeftPct: 50.0,
+    holeTopPct: 47.2,
+    holeWidthPct: 52.0,
+    avatarPx: 76,
+    nameColor: 'text-amber-100',
+    scoreColor: 'text-amber-300',
+    glowShadow: 'drop-shadow-[0_0_20px_rgba(251,191,36,0.45)]',
+  },
+  2: {
+    sprite: '/assets/ranking/podium_2.webp',
+    aspect: '266 / 308',
+    holeLeftPct: 51.1,
+    holeTopPct: 50.3,
+    holeWidthPct: 51.5,
+    avatarPx: 62,
+    nameColor: 'text-sky-100',
+    scoreColor: 'text-cyan-300',
+    glowShadow: 'drop-shadow-[0_0_18px_rgba(56,189,248,0.42)]',
+  },
+  3: {
+    sprite: '/assets/ranking/podium_3.webp',
+    aspect: '268 / 308',
+    holeLeftPct: 49.6,
+    holeTopPct: 49.7,
+    holeWidthPct: 49.8,
+    avatarPx: 62,
+    nameColor: 'text-pink-100',
+    scoreColor: 'text-fuchsia-300',
+    glowShadow: 'drop-shadow-[0_0_18px_rgba(236,72,153,0.42)]',
+  },
+} as const;
+
+function buildAvatarFromRow(row: RankingLeaderboardRow): AvatarConfig {
+  return {
+    id: `rank-${row.uid}`,
+    uid: row.uid,
+    publicId: row.publicId,
+    name: row.name,
+    handle: `@${row.name.toLowerCase().replace(/\s+/g, '')}`,
+    photoUrl: row.photoUrl || undefined,
+    equippedFrameId: row.equippedFrameId ?? null,
+    skinTone: '#D69E76',
+    hairColor: '#1E293B',
+    robeColor: '#1D4ED8',
+    accentColor: '#93C5FD',
+    ornament: 'crown',
+    isOfficialAdmin: Boolean(row.isOfficialAdmin),
+    accountRole: row.accountRole,
+  };
+}
+
+function renderCategoryIcon(cat: RankingCategory, active: boolean) {
+  const cls = `h-[18px] w-[18px] transition-transform ${
+    active ? 'scale-105 drop-shadow-[0_0_8px_rgba(251,191,36,0.85)]' : ''
+  }`;
+  switch (cat) {
+    case 'Popularity':
+      return <Flame className={`${cls} text-amber-400`} fill={active ? 'currentColor' : 'none'} />;
+    case 'VIP':
+      return <Crown className={`${cls} text-yellow-400`} />;
+    case 'Couple':
+      return <Heart className={`${cls} text-pink-400`} />;
+    case 'Room':
+      return <Home className={`${cls} text-amber-300`} />;
+    case 'BFF':
+      return <Users className={`${cls} text-fuchsia-400`} />;
+    case 'Fans':
+      return <Flag className={`${cls} text-fuchsia-300`} />;
+  }
+}
+
+/* HD Reference Golden Laurel Rank Badge (4..50) */
+const GoldLaurelRankBadge: React.FC<{ rank: number }> = ({ rank }) => (
+  <div className="relative flex h-11 w-11 shrink-0 items-center justify-center">
+    <img
+      src={resolveAssetUrl('/assets/ranking/rank_wreath_gold.webp')}
+      alt=""
+      aria-hidden="true"
+      loading="lazy"
+      decoding="async"
+      draggable={false}
+      className="pointer-events-none h-11 w-11 object-contain select-none drop-shadow-[0_0_6px_rgba(251,191,36,0.5)]"
+    />
+    <span
+      className={`font-mono-tabular absolute inset-0 flex items-center justify-center pb-1 font-black text-amber-200 drop-shadow-[0_1px_4px_rgba(0,0,0,0.95)] ${
+        rank >= 10 ? 'text-[13px]' : 'text-[16px]'
+      }`}
+    >
+      {rank}
+    </span>
+  </div>
+);
+
+/* HD Reference Top-3 Winged-Crown Pedestal */
+const WingedPodiumCard: React.FC<{
+  place: 1 | 2 | 3;
+  row?: RankingLeaderboardRow;
+  category: RankingCategory;
+  onSelect?: (row: RankingLeaderboardRow) => void;
+}> = ({ place, row, category, onSelect }) => {
+  const isFirst = place === 1;
+  const cfg = PODIUM_CONFIG[place];
+  const hasOfficialAdminFrame = Boolean(
+    row &&
+      row.equippedFrameId === OFFICIAL_ADMIN_FRAME_ID &&
+      (row.isOfficialAdmin || isOfficialAppAdminRole(row.accountRole))
+  );
 
   return (
-    <div className="relative flex flex-col items-center justify-center pt-3 pb-2">
-      <svg
-        width={size * 0.68}
-        height={size * 0.36}
-        viewBox="0 0 64 34"
-        className="-mb-2.5 z-20 drop-shadow-[0_0_10px_rgba(255,255,255,0.55)]"
-        aria-hidden="true"
+    <button
+      type="button"
+      disabled={!row}
+      onClick={() => row && onSelect?.(row)}
+      className={`group relative flex w-full flex-col items-center text-center transition-transform ${
+        row ? 'cursor-pointer hover:-translate-y-0.5 active:scale-[0.98]' : 'cursor-default opacity-85'
+      } ${isFirst ? 'z-20 -mt-3' : 'z-10 mt-3'}`}
+    >
+      {/* Layered HD Winged-Crown Pedestal + Real User Avatar Perfectly Aligned in Hollow Window */}
+      <div
+        className={`relative w-full ${
+          isFirst ? 'max-w-[152px] sm:max-w-[172px]' : 'max-w-[126px] sm:max-w-[144px]'
+        } ${cfg.glowShadow}`}
+        style={{ aspectRatio: cfg.aspect }}
       >
-        <path
-          d="M8 28L4 10L20 19L32 4L44 19L60 10L56 28Z"
-          fill={palette.crownFill}
-          stroke="#FFFFFF"
-          strokeWidth="1.4"
-          strokeLinejoin="round"
-        />
-        <circle cx="32" cy="4" r="3" fill="#FFFFFF" />
-        <circle cx="4" cy="10" r="2.2" fill="#FFFFFF" />
-        <circle cx="60" cy="10" r="2.2" fill="#FFFFFF" />
-      </svg>
-
-      <div className="relative flex items-center justify-center">
-        <svg
-          width={size + 40}
-          height={size + 22}
-          viewBox="0 0 120 104"
-          className="pointer-events-none absolute z-10 drop-shadow-[0_0_12px_rgba(255,255,255,0.28)]"
-          aria-hidden="true"
-        >
-          <path
-            d="M28 84 C10 72, 6 44, 20 22 C16 44, 20 66, 36 80 Z"
-            fill={palette.wingColor}
-            opacity="0.95"
-          />
-          <path
-            d="M21 68 C7 54, 7 34, 18 16 C16 36, 18 54, 30 68 Z"
-            fill="#FFFFFF"
-            opacity="0.45"
-          />
-          <path
-            d="M92 84 C110 72, 114 44, 100 22 C104 44, 100 66, 84 80 Z"
-            fill={palette.wingColor}
-            opacity="0.95"
-          />
-          <path
-            d="M99 68 C113 54, 113 34, 102 16 C104 36, 102 54, 90 68 Z"
-            fill="#FFFFFF"
-            opacity="0.45"
-          />
-        </svg>
-
-        {avatar.seatFrameNumber || avatar.equippedFrameId ? (
-          <div className="relative z-10 overflow-visible">
-            <AvatarArt avatar={avatar} size={size} />
-          </div>
-        ) : (
-          <div
-            className="relative z-10 rounded-full p-[3px]"
-            style={{ background: palette.ring, boxShadow: palette.glow }}
-          >
-            <div className="overflow-hidden rounded-full bg-[#120624]">
-              <AvatarArt avatar={avatar} size={size} />
-            </div>
-          </div>
-        )}
-
+        {/* Real User Circular Portrait Seated Behind the Ornate Metallic Ring & #1/#2/#3 Shield */}
         <div
-          className="absolute -bottom-2.5 z-20 flex h-6 w-6 items-center justify-center font-mono-tabular text-xs font-black shadow-lg"
+          className="absolute z-0 flex items-center justify-center overflow-hidden rounded-full bg-[#091731]"
           style={{
-            clipPath: 'polygon(50% 0%, 95% 25%, 95% 75%, 50% 100%, 5% 75%, 5% 25%)',
-            background: palette.medalBg,
-            color: palette.medalText,
-            boxShadow: `0 0 14px ${palette.medalBorder}`,
+            left: `${cfg.holeLeftPct}%`,
+            top: `${cfg.holeTopPct}%`,
+            width: `${cfg.holeWidthPct}%`,
+            aspectRatio: '1 / 1',
+            transform: 'translate(-50%, -50%)',
           }}
         >
-          {rank}
+          {row ? (
+            <div className="flex h-full w-full items-center justify-center">
+              <AvatarArt
+                avatar={{
+                  ...buildAvatarFromRow(row),
+                  equippedFrameId: undefined,
+                  seatFrameNumber: undefined,
+                }}
+                size={cfg.avatarPx}
+              />
+            </div>
+          ) : (
+            <User className="h-9 w-9 text-slate-500/80" />
+          )}
         </div>
+
+        {/* Sliced HD Winged-Crown Frame + Shield + Glowing Pedestal Overlay */}
+        <img
+          src={resolveAssetUrl(cfg.sprite)}
+          alt={`Rank #${place} Pedestal`}
+          loading="lazy"
+          decoding="async"
+          draggable={false}
+          className="pointer-events-none relative z-10 h-full w-full object-contain select-none"
+        />
+
+        {hasOfficialAdminFrame && (
+          <img
+            src={resolveAssetUrl(OFFICIAL_ADMIN_FRAME_URL)}
+            alt="OG VELOCITY Official Frame"
+            loading="eager"
+            decoding="auto"
+            draggable={false}
+            className="pointer-events-none absolute z-20 aspect-square object-contain select-none"
+            style={{
+              left: `${cfg.holeLeftPct}%`,
+              top: `${cfg.holeTopPct}%`,
+              width: `${cfg.holeWidthPct * 1.63}%`,
+              transform: 'translate(-49.1%, -49.6%)',
+            }}
+          />
+        )}
       </div>
-    </div>
+
+      {/* Real Database User Identity, Badges & Live Score */}
+      <div className="-mt-1 w-full max-w-[128px] px-0.5">
+        <p
+          className={`truncate text-[11.5px] font-extrabold leading-tight ${
+            row && row.vipLevel > 0 ? '' : cfg.nameColor
+          }`}
+          style={row && row.vipLevel > 0 ? getVipNameStyle(row.vipLevel) : undefined}
+        >
+          {row ? row.name : `Rank #${place}`}
+        </p>
+        <div className="mt-0.5 flex min-h-[16px] items-center justify-center gap-1">
+          {row && row.vipLevel > 0 && <VipBadgeArt level={row.vipLevel} size={15} />}
+          {row && category === 'Room' && row.roomLevel ? (
+            <RoomLevelBadgeArt level={row.roomLevel} />
+          ) : (
+            row && (
+              <span className="font-mono-tabular truncate text-[9px] font-semibold text-slate-300/80">
+                ID {row.publicId}
+              </span>
+            )
+          )}
+        </div>
+        <p className={`mt-0.5 truncate font-mono-tabular text-[10.5px] font-black ${cfg.scoreColor}`}>
+          {row ? formatCompactNumber(row.score) : 'Open Slot'}
+        </p>
+      </div>
+    </button>
   );
 };
 
@@ -190,10 +321,8 @@ export const RankingSection: React.FC<RankingSectionProps> = ({
   userProfile,
   userVipLevel,
   userCharm,
-  userVipGrowth,
-  userGiftsGivenCoins = 0,
   rooms,
-  authToken = null,
+  authToken,
   onClose,
   onInspectUser,
   onInspectUserById,
@@ -202,727 +331,573 @@ export const RankingSection: React.FC<RankingSectionProps> = ({
 }) => {
   const [activeCategory, setActiveCategory] = useState<RankingCategory>('Popularity');
   const [activePeriod, setActivePeriod] = useState<RankingPeriod>('Today');
-  const [showRules, setShowRules] = useState(false);
-  const [serverLeaderboard, setServerLeaderboard] = useState<RankingLeaderboardRow[]>([]);
+  const [rows, setRows] = useState<RankingLeaderboardRow[]>([]);
+  const [myRank, setMyRank] = useState<RankingMyRankSummary | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [showRulesModal, setShowRulesModal] = useState(false);
+  const refreshTimerRef = useRef<number | null>(null);
+
+  const loadRankings = useCallback(
+    async (silent = false) => {
+      const catApi = CATEGORIES.find((c) => c.id === activeCategory)?.api ?? 'popularity';
+      const periodApi = PERIODS.find((p) => p.id === activePeriod)?.api ?? 'today';
+      if (!silent) setLoading(true);
+      try {
+        const resp = await apiFetch(
+          `/api/rankings?period=${encodeURIComponent(periodApi)}&category=${encodeURIComponent(catApi)}`,
+          {
+            headers: authToken ? { Authorization: `Bearer ${authToken}` } : undefined,
+          }
+        );
+        if (!resp.ok) return;
+        const data = (await resp.json()) as {
+          ok?: boolean;
+          leaderboard?: RankingLeaderboardRow[];
+          myRank?: RankingMyRankSummary;
+        };
+        if (data?.ok) {
+          setRows(Array.isArray(data.leaderboard) ? data.leaderboard.slice(0, 50) : []);
+          if (data.myRank) setMyRank(data.myRank);
+        }
+      } catch {
+        // preserve current leaderboard during transient network errors
+      } finally {
+        if (!silent) setLoading(false);
+      }
+    },
+    [activeCategory, activePeriod, authToken]
+  );
 
   useEffect(() => {
-    let cancelled = false;
-    const apiPeriod =
-      activePeriod === 'Yesterday'
-        ? 'weekly'
-        : activePeriod === 'Celebrity'
-          ? 'monthly'
-          : 'overall';
-    fetch(`/api/rankings?period=${apiPeriod}`, {
-      credentials: 'include',
-      headers: authToken ? { Authorization: `Bearer ${authToken}` } : undefined,
-    })
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data: { ok?: boolean; leaderboard?: RankingLeaderboardRow[] } | null) => {
-        if (!cancelled && data?.ok && Array.isArray(data.leaderboard)) {
-          setServerLeaderboard(data.leaderboard);
+    void loadRankings(false);
+  }, [loadRankings]);
+
+  // Real-time automatic leaderboard sync on gifts, wallet, CP, BFF, or friendship events
+  useEffect(() => {
+    const unsub = ogRealtime.subscribe((msg) => {
+      const t = String(msg.type || '');
+      if (
+        t === 'gift:sent' ||
+        t === 'room:gift' ||
+        t === 'wallet:updated' ||
+        t === 'user:refresh' ||
+        t === 'friends:updated' ||
+        t === 'cp:updated' ||
+        t === 'rankings:updated' ||
+        t === 'game:reward-awarded' ||
+        t === 'charm:reset-all'
+      ) {
+        if (refreshTimerRef.current !== null) {
+          window.clearTimeout(refreshTimerRef.current);
         }
-      })
-      .catch(() => {});
+        refreshTimerRef.current = window.setTimeout(() => {
+          void loadRankings(true);
+        }, 1200);
+      }
+    });
     return () => {
-      cancelled = true;
-    };
-  }, [activePeriod, authToken]);
-
-  const periodFactor = useMemo(() => {
-    switch (activePeriod) {
-      case 'Today':
-        return 1;
-      case 'Yesterday':
-        return 0.84;
-      case 'Celebrity':
-        return 1.35;
-      case 'Annual':
-        return 4.2;
-      case 'Global':
-        return 6.5;
-    }
-  }, [activePeriod]);
-
-  const metricLabel = useMemo(() => {
-    switch (activeCategory) {
-      case 'Popularity':
-        return 'Charm';
-      case 'VIP':
-        return 'Growth';
-      case 'Room':
-        return 'Room EXP';
-      case 'BFF':
-        return 'Bond';
-      case 'Gifts':
-        return 'Given';
-    }
-  }, [activeCategory]);
-
-  const rows: LeaderboardRow[] = useMemo(() => {
-    if (activeCategory === 'Room') {
-      return rooms
-        .map((room) => {
-          const totalSpend = Object.values(room.coinsSpentByUid ?? {}).reduce(
-            (sum, v) => sum + v,
-            0
-          );
-          const rawScore = room.xp + totalSpend;
-          const hostAv: AvatarConfig =
-            room.seats.find((s) => s.occupant?.uid === room.ownerUid)?.occupant ?? {
-              id: room.ownerUid,
-              uid: room.ownerUid,
-              name: room.hostName || 'Host',
-              handle: `@${(room.hostName || 'host').toLowerCase().replace(/\s+/g, '')}`,
-              skinTone: '#D69E76',
-              hairColor: '#1E293B',
-              robeColor: '#7C3AED',
-              accentColor: '#DDD6FE',
-              ornament: 'crown',
-            };
-          return {
-            uid: room.ownerUid,
-            name: room.title,
-            vipLevel: Math.min(18, Math.max(0, room.level)),
-            score: Math.round(rawScore * periodFactor),
-            avatar: hostAv,
-            roomId: room.id,
-            roomTitle: room.title,
-            roomLevel: room.level,
-          };
-        })
-        .filter((r) => r.score > 0)
-        .sort((a, b) => b.score - a.score)
-        .slice(0, 15)
-        .map((r, idx) => ({ ...r, rank: idx + 1 }));
-    }
-
-    const userMap = new Map<
-      string,
-      {
-        uid: string;
-        name: string;
-        vipLevel: number;
-        charm: number;
-        growth: number;
-        coinsGiven: number;
-        avatar: AvatarConfig;
-        roomId?: string;
-        roomTitle?: string;
-      }
-    >();
-
-    const upsertUser = (
-      uid: string,
-      avatar: AvatarConfig,
-      vipLvl: number,
-      charmVal: number,
-      growthVal: number,
-      coinsGivenVal: number,
-      roomId?: string,
-      roomTitle?: string
-    ) => {
-      const prev = userMap.get(uid);
-      if (!prev) {
-        userMap.set(uid, {
-          uid,
-          name: avatar.name,
-          vipLevel: vipLvl,
-          charm: charmVal,
-          growth: growthVal,
-          coinsGiven: coinsGivenVal,
-          avatar,
-          roomId,
-          roomTitle,
-        });
-      } else {
-        prev.vipLevel = Math.max(prev.vipLevel, vipLvl);
-        prev.charm = Math.max(prev.charm, charmVal);
-        prev.growth = Math.max(prev.growth, growthVal);
-        prev.coinsGiven += coinsGivenVal;
-        if (!prev.roomId && roomId) {
-          prev.roomId = roomId;
-          prev.roomTitle = roomTitle;
-        }
+      unsub();
+      if (refreshTimerRef.current !== null) {
+        window.clearTimeout(refreshTimerRef.current);
       }
     };
+  }, [loadRankings]);
 
-    upsertUser(
-      userProfile.uid,
-      userProfile,
-      userVipLevel,
-      userCharm,
-      userVipGrowth,
-      userGiftsGivenCoins
-    );
-
-    const tierGrowthEstimate = (vipLvl: number) =>
-      vipLvl > 0
-        ? VIP_TIERS[Math.min(VIP_TIERS.length - 1, Math.max(0, vipLvl - 1))]?.minGrowth ??
-          vipLvl * 500
-        : 0;
-
-    for (const room of rooms) {
-      const spentMap = room.coinsSpentByUid ?? {};
-
-      for (const seat of room.seats) {
-        if (!seat.occupant) continue;
-        const occ = seat.occupant;
-        const isSelf = occ.uid === userProfile.uid;
-        const vipLvl = isSelf ? userVipLevel : (seat.vipLevel ?? 0);
-        const charmVal = isSelf ? userCharm : (seat.charmValue ?? seat.giftScore ?? 0);
-        const coinsSpent = isSelf ? 0 : (spentMap[occ.uid] ?? 0);
-        upsertUser(
-          occ.uid,
-          occ,
-          vipLvl,
-          charmVal,
-          isSelf ? userVipGrowth : tierGrowthEstimate(vipLvl),
-          coinsSpent,
-          room.id,
-          room.title
-        );
-      }
-
-      for (const lis of room.listeners) {
-        const av: AvatarConfig = {
-          id: lis.avatarId,
-          uid: lis.uid,
-          name: lis.name,
-          handle: `@${lis.name.toLowerCase().replace(/\s+/g, '')}`,
-          skinTone: '#D69E76',
-          hairColor: '#1E293B',
-          robeColor: '#7C3AED',
-          accentColor: '#DDD6FE',
-          ornament: 'lotus',
-        };
-        const isSelf = lis.uid === userProfile.uid;
-        const coinsSpent = isSelf ? 0 : (spentMap[lis.uid] ?? 0);
-        upsertUser(
-          lis.uid,
-          av,
-          isSelf ? userVipLevel : lis.vipLevel,
-          isSelf ? userCharm : lis.charm,
-          isSelf ? userVipGrowth : tierGrowthEstimate(lis.vipLevel),
-          coinsSpent,
-          room.id,
-          room.title
-        );
-      }
-    }
-
-    if (activeCategory === 'BFF') {
-      const bondMap = new Map<
-        string,
-        {
-          uid: string;
-          name: string;
-          vipLevel: number;
-          score: number;
-          avatar: AvatarConfig;
-          roomId?: string;
-          roomTitle?: string;
-        }
-      >();
-
-      userMap.forEach((u) => {
-        const cp = u.avatar.cpPartner;
-        const cpScore = cp?.cpCharm ?? 0;
-        if (!cp || cpScore <= 0) return;
-        const pairKey = [u.uid, cp.partnerUid].sort().join(':');
-        const existing = bondMap.get(pairKey);
-        const scaled = Math.round(cpScore * periodFactor);
-        if (!existing || scaled > existing.score) {
-          bondMap.set(pairKey, {
-            uid: u.uid,
-            name: `${u.name} ♥ ${cp.partnerName}`,
-            vipLevel: u.vipLevel,
-            score: scaled,
-            avatar: u.avatar,
-            roomId: u.roomId,
-            roomTitle: u.roomTitle,
-          });
-        }
-      });
-
-      return Array.from(bondMap.values())
-        .filter((b) => b.score > 0)
-        .sort((a, b) => b.score - a.score)
-        .slice(0, 15)
-        .map((b, idx) => ({ ...b, rank: idx + 1 }));
-    }
-
-    for (const srvRow of serverLeaderboard) {
-      const av: AvatarConfig = {
-        id: `srv-${srvRow.uid}`,
-        uid: srvRow.uid,
-        publicId: srvRow.publicId,
-        name: srvRow.name,
-        handle: `@${srvRow.name.toLowerCase().replace(/\s+/g, '')}`,
-        photoUrl: srvRow.photoUrl || undefined,
-        equippedFrameId: srvRow.equippedFrameId ?? null,
-        skinTone: '#D69E76',
-        hairColor: '#1E293B',
-        robeColor: '#7C3AED',
-        accentColor: '#DDD6FE',
-        ornament: 'crown',
-      };
-      upsertUser(
-        srvRow.uid,
-        av,
-        Math.min(18, srvRow.vipLevel),
-        srvRow.charmPoints,
-        tierGrowthEstimate(srvRow.vipLevel),
-        srvRow.giftsSentCoins
-      );
-    }
-
-    return Array.from(userMap.values())
-      .map((u) => {
-        const raw =
-          activeCategory === 'Popularity'
-            ? u.charm
-            : activeCategory === 'VIP'
-              ? u.growth
-              : u.coinsGiven;
-        return {
-          uid: u.uid,
-          name: u.name,
-          vipLevel: Math.min(18, u.vipLevel),
-          score: Math.round(raw * periodFactor),
-          avatar: u.avatar,
-          roomId: u.roomId,
-          roomTitle: u.roomTitle,
-        };
-      })
-      .filter((r) => r.score > 0)
-      .sort((a, b) => b.score - a.score)
-      .slice(0, 50)
-      .map((r, idx) => ({ ...r, rank: idx + 1 }));
-  }, [
-    activeCategory,
-    periodFactor,
-    rooms,
-    serverLeaderboard,
-    userProfile,
-    userVipLevel,
-    userCharm,
-    userVipGrowth,
-    userGiftsGivenCoins,
-  ]);
-
-  const top1 = rows[0];
-  const top2 = rows[1];
-  const top3 = rows[2];
-  const restRows = rows.slice(3);
-
-  const userMetricScore =
-    activeCategory === 'VIP'
-      ? userVipGrowth
-      : activeCategory === 'Room'
-        ? rooms.find((r) => r.ownerUid === userProfile.uid)?.xp ?? 0
-        : activeCategory === 'Gifts'
-          ? userGiftsGivenCoins
-          : activeCategory === 'BFF'
-            ? userProfile.cpPartner?.cpCharm ?? 0
-            : userCharm;
-
-  const userRankIdx = rows.findIndex(
-    (r) =>
-      r.uid === userProfile.uid ||
-      (activeCategory === 'BFF' &&
-        userProfile.cpPartner &&
-        r.name.includes(userProfile.name) &&
-        r.name.includes(userProfile.cpPartner.partnerName))
-  );
-  const userRankText = userRankIdx >= 0 ? `#${userRankIdx + 1}` : 'Unranked';
-
-  const handleRowClick = (row: LeaderboardRow) => {
+  const handleRowClick = (row: RankingLeaderboardRow) => {
     if (activeCategory === 'Room' && row.roomId) {
-      onJoinRoom(row.roomId);
+      const target = rooms.find((r) => r.id === row.roomId);
+      onJoinRoom(target ? target.id : row.roomId);
       return;
     }
-    if (onInspectUserById && row.uid) {
-      onInspectUserById(row.uid);
+    if (onInspectUserById && row.publicId) {
+      onInspectUserById(row.publicId);
       return;
     }
     onInspectUser({
-      avatar: {
-        ...row.avatar,
-        uid: row.uid,
-        publicId: row.avatar.publicId || row.uid,
-        name: row.name,
-      },
+      avatar: buildAvatarFromRow(row),
       vipLevel: row.vipLevel,
-      charm: row.score,
-      equippedFrameId: row.avatar.equippedFrameId ?? null,
-      cpPartner: null,
-      ringNumber: 0,
-      roomId: row.roomId,
-      roomTitle: row.roomTitle,
+      charm: row.charmPoints,
+      equippedFrameId: row.equippedFrameId ?? null,
     });
   };
 
+  const handleSelfInspect = () => {
+    const selfId = userProfile.publicId || userProfile.uid;
+    if (onInspectUserById && selfId) {
+      onInspectUserById(selfId);
+      return;
+    }
+    onInspectUser({
+      avatar: userProfile,
+      vipLevel: userVipLevel,
+      charm: userCharm,
+      equippedFrameId: userProfile.equippedFrameId ?? null,
+    });
+  };
+
+  const first = rows[0];
+  const second = rows[1];
+  const third = rows[2];
+  const restRows = rows.slice(3, 50);
+
+  const effectiveMyRank = myRank ?? {
+    rank: null,
+    score: activeCategory === 'Popularity' ? userCharm : 0,
+    scoreLabel: String(activeCategory === 'Popularity' ? userCharm : 0),
+    name: userProfile.name,
+    publicId: userProfile.publicId || userProfile.uid,
+    photoUrl: userProfile.photoUrl ?? null,
+    equippedFrameId: userProfile.equippedFrameId ?? null,
+    vipLevel: userVipLevel,
+  };
+
+  const scoreUnitLabel =
+    activeCategory === 'Popularity'
+      ? 'Charm'
+      : activeCategory === 'VIP'
+        ? 'VIP Pts'
+        : activeCategory === 'Room'
+          ? 'Room XP'
+          : activeCategory === 'Fans'
+            ? 'Fans'
+            : 'Points';
+
   return (
-    <section
-      aria-label="OG VELOCITY Ranking"
-      className="relative mx-auto w-full max-w-md overflow-hidden rounded-3xl border border-purple-400/45 shadow-[0_0_50px_rgba(168,85,247,0.35)]"
-      style={{
-        background:
-          'radial-gradient(circle at 50% 22%, rgba(168, 85, 247, 0.34) 0%, rgba(46, 16, 101, 0.85) 36%, #0D0521 72%, #070314 100%)',
-      }}
-    >
-      {/* Subtle Cosmic Spotlight Backdrop behind Top Crest & Podium */}
+    <div className="relative mx-auto flex min-h-[calc(100dvh-74px)] w-full max-w-4xl flex-col overflow-hidden rounded-3xl border border-sky-400/25 bg-[#010716] text-white shadow-[0_24px_64px_rgba(1,7,22,0.95)]">
+      {/* Cosmic Sapphire Sweeping Light-Streak Backdrop (Matching Reference Image) */}
       <div
-        aria-hidden="true"
-        className="pointer-events-none absolute top-0 right-0 left-0 h-56 opacity-25 mix-blend-screen"
+        className="pointer-events-none absolute inset-0"
         style={{
-          backgroundImage: `radial-gradient(circle at 50% 30%, rgba(250,204,21,0.3), transparent 65%), url(${rankingCrestImg})`,
-          backgroundSize: 'cover',
-          backgroundPosition: 'center top',
-          maskImage: 'linear-gradient(180deg, rgba(0,0,0,0.9) 0%, rgba(0,0,0,0) 100%)',
-          WebkitMaskImage: 'linear-gradient(180deg, rgba(0,0,0,0.9) 0%, rgba(0,0,0,0) 100%)',
+          background:
+            'radial-gradient(ellipse 90% 45% at 50% 0%, rgba(14,165,233,0.34) 0%, rgba(3,17,48,0.88) 46%, #010716 100%)',
         }}
       />
+      <div
+        className="pointer-events-none absolute -top-10 -left-16 h-64 w-64 rotate-12 rounded-full opacity-45 blur-3xl"
+        style={{ background: 'linear-gradient(135deg, #38BDF8, #1D4ED8)' }}
+      />
+      <div
+        className="pointer-events-none absolute -top-10 -right-16 h-64 w-64 -rotate-12 rounded-full opacity-45 blur-3xl"
+        style={{ background: 'linear-gradient(225deg, #38BDF8, #1D4ED8)' }}
+      />
+      <div
+        className="pointer-events-none absolute right-0 bottom-0 left-0 h-32 opacity-35 blur-2xl"
+        style={{ background: 'radial-gradient(ellipse at 50% 100%, #0EA5E9 0%, transparent 72%)' }}
+      />
 
-      {/* Top Header: < + Winged Golden Crown "Ranking" + ? */}
-      <div className="relative z-10 flex items-center justify-between px-4 pt-3.5 pb-1.5">
+      {/* Top Ornate Header: Back Chevron | HD Golden-Winged Crowned "Ranking" Crest | HD 3D Golden Trophy */}
+      <div className="relative z-10 flex items-center justify-between px-3 pt-2 pb-0.5">
         <button
           type="button"
-          onClick={onClose}
-          aria-label="Back"
-          className="flex h-9 w-9 items-center justify-center rounded-full border border-purple-400/50 bg-[#1B0D36]/85 text-white shadow-[0_0_16px_rgba(168,85,247,0.45)] hover:bg-purple-500/30"
+          onClick={() => onClose?.()}
+          aria-label="Back from Ranking"
+          className="flex h-11 w-11 items-center justify-center rounded-full text-white/95 transition hover:bg-sky-500/20 active:scale-95"
         >
-          <ChevronLeft className="h-4.5 w-4.5" />
+          <ChevronLeft className="h-7 w-7 stroke-[2.4]" />
         </button>
 
-        {/* Winged Golden Ranking Crest */}
-        <div className="relative flex flex-col items-center">
-          <Crown className="-mb-1 h-5 w-5 text-amber-300 drop-shadow-[0_0_10px_rgba(251,191,36,0.95)]" />
-          <div className="flex items-center gap-1.5">
-            <svg width="26" height="14" viewBox="0 0 28 14" className="opacity-90" aria-hidden="true">
-              <path d="M27 12 C16 11, 8 6, 1 1 C9 3, 18 5, 27 8 Z" fill="#C084FC" />
-              <path d="M27 13 C18 13, 12 10, 6 7 C14 9, 20 10, 27 11 Z" fill="#FDE047" />
-            </svg>
-            <h2 className="font-display bg-gradient-to-b from-amber-100 via-amber-400 to-orange-500 bg-clip-text text-2xl font-black tracking-wide text-transparent drop-shadow-[0_2px_12px_rgba(245,158,11,0.6)]">
-              Ranking
-            </h2>
-            <svg width="26" height="14" viewBox="0 0 28 14" className="opacity-90" aria-hidden="true">
-              <path d="M1 12 C12 11, 20 6, 27 1 C19 3, 10 5, 1 8 Z" fill="#C084FC" />
-              <path d="M1 13 C10 13, 16 10, 22 7 C14 9, 8 10, 1 11 Z" fill="#FDE047" />
-            </svg>
-          </div>
+        {/* Sliced HD Golden-Winged Crowned Ranking Banner */}
+        <div className="relative flex flex-1 items-center justify-center px-1">
+          <img
+            src={resolveAssetUrl('/assets/ranking/ranking_crest.webp')}
+            alt="OG VELOCITY Ranking"
+            decoding="async"
+            draggable={false}
+            className="h-[68px] w-auto max-w-[245px] object-contain select-none drop-shadow-[0_0_20px_rgba(56,189,248,0.45)] sm:h-[78px] sm:max-w-[285px]"
+          />
         </div>
 
         <button
           type="button"
-          onClick={() => setShowRules((v) => !v)}
-          aria-label="Ranking Rules"
-          className="flex h-9 w-9 items-center justify-center rounded-full border border-purple-400/50 bg-[#1B0D36]/85 text-slate-100 shadow-[0_0_16px_rgba(168,85,247,0.45)] hover:bg-purple-500/30"
+          onClick={() => setShowRulesModal(true)}
+          aria-label="Ranking Rules and Rewards"
+          className="flex h-11 w-11 items-center justify-center rounded-full transition hover:scale-105 active:scale-95"
         >
-          <HelpCircle className="h-4.5 w-4.5" />
+          <img
+            src={resolveAssetUrl('/assets/ranking/ranking_trophy.webp')}
+            alt="Ranking Rules"
+            loading="lazy"
+            decoding="async"
+            draggable={false}
+            className="h-9 w-9 object-contain select-none drop-shadow-[0_0_12px_rgba(251,191,36,0.65)]"
+          />
         </button>
       </div>
 
-      {showRules && (
-        <div className="relative z-10 mx-3.5 mb-2 flex items-start justify-between gap-2 rounded-2xl border border-purple-400/45 bg-[#170B30]/95 p-3 text-[11px] text-slate-200 shadow-lg">
-          <p>
-            Send or receive gifts in Voice Rooms to climb Popularity (Charm), advance VIP 1–18 Growth, level up your Room, and earn BFF &amp; Top Gifter honors.
-          </p>
-          <button
-            type="button"
-            onClick={() => setShowRules(false)}
-            className="text-slate-400 hover:text-white"
-          >
-            <X className="h-3.5 w-3.5" />
-          </button>
-        </div>
-      )}
-
-      {/* Primary Neon Capsule Tabs: Popularity | VIP | Room | BFF | Gifts */}
-      <div className="relative z-10 mx-3 mt-1.5 flex items-center justify-between gap-1 overflow-x-auto rounded-full border border-purple-300/30 bg-[#14082C]/90 p-1 shadow-[0_0_22px_rgba(168,85,247,0.3)]">
-        {CATEGORIES.map((cat) => {
-          const active = activeCategory === cat.id;
-          return (
-            <button
-              key={cat.id}
-              type="button"
-              onClick={() => setActiveCategory(cat.id)}
-              className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2.5 py-1.5 text-[11px] font-bold whitespace-nowrap transition-all ${
-                active
-                  ? 'bg-gradient-to-r from-[#9333EA] via-[#C026D3] to-[#EC4899] text-white shadow-[0_0_18px_rgba(217,70,239,0.75)]'
-                  : 'text-slate-300 hover:text-white'
-              }`}
-            >
-              {cat.icon}
-              <span>{cat.label}</span>
-            </button>
-          );
-        })}
-      </div>
-
-      {/* Period Filter Pill Bar: Today | Yesterday | Celebrity | Annual | Global */}
-      <div className="relative z-10 mx-3 mt-2.5 mb-3 flex items-center justify-between gap-1 overflow-x-auto rounded-full border border-purple-300/25 bg-[#120726]/85 p-1">
-        {PERIODS.map((period) => {
-          const active = activePeriod === period.id;
-          return (
-            <React.Fragment key={period.id}>
-              {period.id === 'Global' && (
-                <span className="h-3.5 w-px shrink-0 bg-purple-300/25" aria-hidden="true" />
-              )}
+      {/* 6 Glowing Category Tabs (Popularity | VIP | Couple | Room | BFF | Fans) */}
+      <div className="relative z-10 mt-1.5 px-2.5 sm:px-4">
+        <div className="grid grid-cols-6 gap-1.5">
+          {CATEGORIES.map((cat) => {
+            const active = activeCategory === cat.id;
+            return (
               <button
+                key={cat.id}
                 type="button"
-                onClick={() => setActivePeriod(period.id)}
-                className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2.5 py-1 text-[10px] font-bold whitespace-nowrap transition-all ${
+                onClick={() => setActiveCategory(cat.id)}
+                className={`flex min-h-[50px] flex-col items-center justify-center gap-0.5 rounded-xl border px-0.5 py-1.5 text-center transition-all ${
                   active
-                    ? 'bg-gradient-to-r from-[#7E22CE] to-[#A855F7] text-white shadow-[0_0_14px_rgba(168,85,247,0.7)]'
-                    : 'text-slate-300 hover:text-white'
+                    ? 'border-sky-200 bg-gradient-to-b from-sky-500/45 via-blue-700/55 to-[#04112B] shadow-[0_0_18px_rgba(56,189,248,0.72),inset_0_1px_1px_rgba(255,255,255,0.45)]'
+                    : 'border-sky-400/40 bg-[#030D22]/90 shadow-[inset_0_0_8px_rgba(14,165,233,0.16)] hover:border-sky-300/70 hover:bg-[#071838]'
                 }`}
               >
-                {period.icon}
-                <span>{period.id}</span>
+                {renderCategoryIcon(cat.id, active)}
+                <span
+                  className={`w-full truncate text-[9.5px] font-extrabold tracking-tight sm:text-[11px] ${
+                    active ? 'text-amber-300 drop-shadow-[0_0_6px_rgba(251,191,36,0.5)]' : 'text-white'
+                  }`}
+                >
+                  {cat.id}
+                </span>
               </button>
-            </React.Fragment>
-          );
-        })}
+            );
+          })}
+        </div>
       </div>
 
-      {/* 3D Glowing Podium (#2 Left Blue, #1 Center Gold, #3 Right Crimson-Rose) */}
-      {rows.length === 0 ? (
-        <div className="relative z-10 mx-3 mb-4 rounded-2xl border border-purple-400/30 bg-[#170B30]/85 px-4 py-8 text-center">
-          <Trophy className="mx-auto h-8 w-8 text-amber-300/85" />
-          <div className="mt-2 text-sm font-bold text-white">No Contributors Yet</div>
-          <p className="mt-1 text-xs text-slate-300">
-            Enter a Voice Room, send gifts, or build your CP Bond to claim #1 in {activeCategory}!
-          </p>
+      {/* 4 Time Period Selector Bar (Today | Yesterday | This Week | Celebrity) */}
+      <div className="relative z-10 mt-2.5 px-3 sm:px-4">
+        <div className="grid grid-cols-4 items-center gap-1 rounded-full border border-sky-400/65 bg-gradient-to-b from-[#041432] to-[#020A1E] p-[3px] shadow-[0_0_18px_rgba(14,165,233,0.32),inset_0_1px_0_rgba(125,211,252,0.28)]">
+          {PERIODS.map((p) => {
+            const active = activePeriod === p.id;
+            return (
+              <button
+                key={p.id}
+                type="button"
+                onClick={() => setActivePeriod(p.id)}
+                className={`min-h-[34px] rounded-full px-1.5 py-1 text-[11px] font-black tracking-tight transition-all sm:text-[12px] ${
+                  active
+                    ? 'border border-amber-100/80 bg-gradient-to-b from-[#FFF3A1] via-[#FACC15] to-[#F59E0B] text-slate-950 shadow-[0_0_16px_rgba(250,204,21,0.75)]'
+                    : 'text-slate-100 hover:text-white'
+                }`}
+              >
+                {p.id}
+              </button>
+            );
+          })}
         </div>
-      ) : (
-        <div className="relative z-10 grid grid-cols-3 items-end gap-2 px-3 pt-2 pb-4">
-          {/* #2 Left Pedestal */}
-          {top2 ? (
-            <button
-              type="button"
-              onClick={() => handleRowClick(top2)}
-              className="flex flex-col items-center text-center transition-transform hover:-translate-y-0.5"
-            >
-              <CosmicPodiumCrown rank={2} avatar={top2.avatar} size={52} />
-              <div className="mt-1.5 flex max-w-full items-center justify-center gap-1">
-                <span
-                  className="truncate text-[11px] font-bold"
-                  style={getVipNameStyle(top2.vipLevel)}
-                >
-                  {top2.name}
-                </span>
-                {activeCategory === 'Room' && top2.roomLevel ? (
-                  <RoomLevelBadgeArt level={top2.roomLevel} size={14} />
-                ) : (
-                  <VipBadgeArt level={top2.vipLevel} size={15} />
-                )}
-              </div>
-              <div
-                className="mt-1.5 w-full rounded-t-2xl border border-sky-400/60 px-1.5 py-2.5 shadow-[0_0_26px_rgba(59,130,246,0.48)]"
-                style={{
-                  background: 'linear-gradient(180deg, rgba(37,99,235,0.72) 0%, rgba(17,12,48,0.95) 100%)',
-                }}
-              >
-                <div className="inline-flex items-center gap-1 rounded-full border border-sky-300/35 bg-black/60 px-2 py-0.5 font-mono-tabular text-[10px] font-extrabold text-white">
-                  <Heart className="h-2.5 w-2.5 fill-pink-500 text-pink-500" />
-                  <span>{top2.score.toLocaleString()}</span>
-                </div>
-              </div>
-            </button>
-          ) : (
-            <div />
-          )}
+      </div>
 
-          {/* #1 Center Elevated Golden Pedestal */}
-          {top1 && (
-            <button
-              type="button"
-              onClick={() => handleRowClick(top1)}
-              className="-mt-3 flex flex-col items-center text-center transition-transform hover:-translate-y-0.5"
-            >
-              <CosmicPodiumCrown rank={1} avatar={top1.avatar} size={64} />
-              <div className="mt-1.5 flex max-w-full items-center justify-center gap-1">
-                <span
-                  className="truncate text-xs font-black"
-                  style={getVipNameStyle(top1.vipLevel)}
-                >
-                  {top1.name}
-                </span>
-                {activeCategory === 'Room' && top1.roomLevel ? (
-                  <RoomLevelBadgeArt level={top1.roomLevel} size={16} />
-                ) : (
-                  <VipBadgeArt level={top1.vipLevel} size={17} />
-                )}
-              </div>
-              <div
-                className="mt-1.5 w-full rounded-t-2xl border border-amber-400/75 px-1.5 py-4 shadow-[0_0_32px_rgba(245,158,11,0.58)]"
-                style={{
-                  background: 'linear-gradient(180deg, rgba(217,119,6,0.78) 0%, rgba(45,16,8,0.96) 100%)',
-                }}
-              >
-                <div className="inline-flex items-center gap-1 rounded-full border border-amber-300/45 bg-black/65 px-2.5 py-0.5 font-mono-tabular text-[10px] font-extrabold text-white">
-                  <Heart className="h-2.5 w-2.5 fill-pink-500 text-pink-500" />
-                  <span>{top1.score.toLocaleString()}</span>
-                </div>
-              </div>
-            </button>
-          )}
+      {/* Top 3 HD Winged-Crown Pedestal Showcase (#2 Left | #1 Center | #3 Right) */}
+      <div className="relative z-10 mt-2 px-2 pb-1.5 sm:px-6">
+        <div className="mx-auto grid max-w-xl grid-cols-3 items-end gap-0.5 sm:gap-2">
+          <WingedPodiumCard
+            place={2}
+            row={second}
+            category={activeCategory}
+            onSelect={handleRowClick}
+          />
+          <WingedPodiumCard
+            place={1}
+            row={first}
+            category={activeCategory}
+            onSelect={handleRowClick}
+          />
+          <WingedPodiumCard
+            place={3}
+            row={third}
+            category={activeCategory}
+            onSelect={handleRowClick}
+          />
+        </div>
+      </div>
 
-          {/* #3 Right Pedestal */}
-          {top3 ? (
+      {/* Ranks 4 to 50 Scrollable HD Neon-Wave Cards */}
+      <div className="zayro-scroll relative z-10 flex-1 space-y-2 overflow-y-auto px-2.5 pt-1 pb-24 sm:px-4">
+        {loading && rows.length === 0 ? (
+          <div className="flex flex-col items-center justify-center gap-2 py-12 text-center">
+            <div className="h-8 w-8 animate-spin rounded-full border-2 border-sky-400 border-t-amber-300" />
+            <p className="text-xs font-semibold text-sky-200/80">
+              Loading Top 50 {activeCategory} Rankings…
+            </p>
+          </div>
+        ) : rows.length === 0 ? (
+          <div className="rounded-2xl border border-sky-400/30 bg-[#051228]/90 px-4 py-10 text-center">
+            <img
+              src={resolveAssetUrl('/assets/ranking/ranking_trophy.webp')}
+              alt=""
+              loading="lazy"
+              decoding="async"
+              className="mx-auto h-11 w-11 object-contain opacity-85"
+            />
+            <p className="mt-2 text-sm font-bold text-white">
+              No ranked entries yet for {activeCategory} ({activePeriod})
+            </p>
+            <p className="mt-1 text-xs text-slate-300/80">
+              Send gifts, host Voice Rooms, build CP/BFF bonds, and climb Rank #1–#50 live.
+            </p>
             <button
               type="button"
-              onClick={() => handleRowClick(top3)}
-              className="flex flex-col items-center text-center transition-transform hover:-translate-y-0.5"
+              onClick={onGetGifts}
+              className="mt-4 inline-flex items-center gap-1.5 rounded-full bg-gradient-to-r from-amber-300 via-yellow-400 to-amber-500 px-5 py-2 text-xs font-black text-slate-950 shadow-[0_0_18px_rgba(251,191,36,0.5)] transition hover:brightness-110"
             >
-              <CosmicPodiumCrown rank={3} avatar={top3.avatar} size={50} />
-              <div className="mt-1.5 flex max-w-full items-center justify-center gap-1">
-                <span
-                  className="truncate text-[11px] font-bold"
-                  style={getVipNameStyle(top3.vipLevel)}
-                >
-                  {top3.name}
-                </span>
-                {activeCategory === 'Room' && top3.roomLevel ? (
-                  <RoomLevelBadgeArt level={top3.roomLevel} size={14} />
-                ) : (
-                  <VipBadgeArt level={top3.vipLevel} size={15} />
-                )}
-              </div>
-              <div
-                className="mt-1.5 w-full rounded-t-2xl border border-rose-400/60 px-1.5 py-2 shadow-[0_0_26px_rgba(236,72,153,0.48)]"
-                style={{
-                  background: 'linear-gradient(180deg, rgba(219,39,119,0.72) 0%, rgba(30,8,38,0.95) 100%)',
-                }}
-              >
-                <div className="inline-flex items-center gap-1 rounded-full border border-rose-300/35 bg-black/60 px-2 py-0.5 font-mono-tabular text-[10px] font-extrabold text-white">
-                  <Heart className="h-2.5 w-2.5 fill-pink-500 text-pink-500" />
-                  <span>{top3.score.toLocaleString()}</span>
-                </div>
-              </div>
+              <Sparkles className="h-3.5 w-3.5" />
+              Send Gifts & Climb
             </button>
-          ) : (
-            <div />
-          )}
+          </div>
+        ) : (
+          <>
+            {restRows.map((row, idx) => {
+              const theme = ROW_THEMES[idx % ROW_THEMES.length];
+              const isSelf =
+                row.publicId === (userProfile.publicId || userProfile.uid) ||
+                row.partnerPublicId === (userProfile.publicId || userProfile.uid);
+              return (
+                <button
+                  key={`${activeCategory}-${activePeriod}-${row.rank}-${row.uid}`}
+                  type="button"
+                  onClick={() => handleRowClick(row)}
+                  className={`group relative flex min-h-[66px] w-full items-center gap-2 overflow-hidden rounded-[20px] px-3 py-1.5 text-left transition-all hover:brightness-110 active:scale-[0.99] sm:min-h-[72px] sm:gap-3 sm:px-4 ${
+                    isSelf ? 'ring-1 ring-emerald-400/85' : ''
+                  }`}
+                >
+                  {/* Sliced HD Neon-Wave Horizontal Card Surface (Border + Shimmer + Wave + Halftone Dots) */}
+                  <img
+                    src={resolveAssetUrl(theme.bgSprite)}
+                    alt=""
+                    aria-hidden="true"
+                    loading="lazy"
+                    decoding="async"
+                    draggable={false}
+                    className="pointer-events-none absolute inset-0 h-full w-full object-fill select-none"
+                  />
+
+                  {/* HD Golden Laurel Rank Wreath + Real Rank Position (4..50) */}
+                  <div className="relative z-10">
+                    <GoldLaurelRankBadge rank={row.rank} />
+                  </div>
+
+                  {/* Real User Avatar Seated Inside Sliced HD Ornate Laurel Frame (or Official Admin GIF) */}
+                  <div className="relative z-10 flex h-[54px] w-[54px] shrink-0 items-center justify-center overflow-visible sm:h-[58px] sm:w-[58px]">
+                    {row.equippedFrameId === OFFICIAL_ADMIN_FRAME_ID &&
+                    (row.isOfficialAdmin || isOfficialAppAdminRole(row.accountRole)) ? (
+                      <AvatarArt
+                        avatar={buildAvatarFromRow(row)}
+                        size={34}
+                        frameId={OFFICIAL_ADMIN_FRAME_ID}
+                      />
+                    ) : (
+                      <>
+                        <div className="relative z-0 flex h-[36px] w-[36px] items-center justify-center overflow-hidden rounded-full bg-[#07152D] sm:h-[38px] sm:w-[38px]">
+                          <AvatarArt
+                            avatar={{
+                              ...buildAvatarFromRow(row),
+                              equippedFrameId: undefined,
+                              seatFrameNumber: undefined,
+                            }}
+                            size={38}
+                          />
+                        </div>
+                        <img
+                          src={resolveAssetUrl(theme.laurelSprite)}
+                          alt=""
+                          aria-hidden="true"
+                          draggable={false}
+                          className="pointer-events-none absolute inset-0 z-10 h-full w-full object-contain select-none"
+                        />
+                      </>
+                    )}
+                  </div>
+
+                  {/* Real Username, Public ID & Earned Badges */}
+                  <div className="relative z-10 min-w-0 flex-1 pr-1">
+                    <div className="flex flex-wrap items-center gap-1">
+                      <span
+                        className="truncate text-[13px] font-extrabold text-white drop-shadow-[0_1px_3px_rgba(0,0,0,0.9)] sm:text-[14px]"
+                        style={row.vipLevel > 0 ? getVipNameStyle(row.vipLevel) : undefined}
+                      >
+                        {row.name}
+                      </span>
+                      {row.vipLevel > 0 && <VipBadgeArt level={row.vipLevel} size={16} />}
+                      {row.accountRole && row.accountRole !== 'normal_user' && (
+                        <StaffRoleBadge role={row.accountRole} />
+                      )}
+                      {activeCategory === 'BFF' && row.tagType && (
+                        <RelationshipTagSpriteArt
+                          tagType={row.tagType}
+                          level={row.tagLevel ?? 1}
+                          size={18}
+                        />
+                      )}
+                      {activeCategory === 'Room' && row.roomLevel && (
+                        <RoomLevelBadgeArt level={row.roomLevel} />
+                      )}
+                    </div>
+                    <p className={`mt-0.5 truncate font-mono-tabular text-[10.5px] font-medium ${theme.subText}`}>
+                      {activeCategory === 'Room'
+                        ? (row.subtitle && !/^ID\s+/i.test(row.subtitle)
+                            ? row.subtitle
+                            : `Room Lv.${row.roomLevel ?? 1}`)
+                        : (row.subtitle || `ID ${row.publicId}`)}
+                    </p>
+                  </div>
+
+                  {/* Live Score Overlaid Over the Luminous Wave */}
+                  <div className="relative z-10 shrink-0 pr-1 text-right">
+                    <p className={`font-mono-tabular text-[13px] font-black sm:text-[14px] ${theme.scoreText}`}>
+                      {formatCompactNumber(row.score)}
+                    </p>
+                    <p className="text-[9.5px] font-bold uppercase tracking-wider text-white/75">
+                      {scoreUnitLabel}
+                    </p>
+                  </div>
+                </button>
+              );
+            })}
+
+            <div className="pt-1 pb-2 text-center text-[10.5px] font-semibold text-sky-200/65">
+              Showing Top {rows.length} of 50 ranked {activeCategory} entries · Live synced
+            </div>
+          </>
+        )}
+      </div>
+
+      {/* Sticky Bottom "My Rank" Emerald-Teal Capsule Bar (Exact Match to Reference) */}
+      <div className="sticky bottom-0 z-20 bg-gradient-to-t from-[#010716] via-[#010716]/96 to-transparent px-2.5 pt-2 pb-3 sm:px-4">
+        <div className="relative flex items-center gap-2.5 overflow-hidden rounded-[22px] border border-emerald-400/70 bg-gradient-to-r from-[#021923] via-[#042F3B] to-[#021923] px-3.5 py-2 shadow-[0_0_26px_rgba(16,185,129,0.34),inset_0_1px_1px_rgba(110,231,183,0.45)]">
+          {/* Top Cyan-Emerald Light Flare */}
+          <div
+            className="pointer-events-none absolute top-0 left-1/2 h-[2px] w-2/3 -translate-x-1/2 opacity-90"
+            style={{
+              background:
+                'linear-gradient(90deg, transparent 0%, #67E8F9 35%, #FFFFFF 50%, #34D399 65%, transparent 100%)',
+            }}
+          />
+
+          {/* Logged-in User Rank Position or '—' */}
+          <div className="flex min-w-[30px] items-center justify-center">
+            <span className="font-mono-tabular text-lg font-black text-white drop-shadow-[0_0_8px_rgba(255,255,255,0.4)]">
+              {effectiveMyRank.rank ? `#${effectiveMyRank.rank}` : '—'}
+            </span>
+          </div>
+
+          {/* Logged-in User Avatar Inside Sliced HD Glowing Silver-Cyan Ring (or Official Admin GIF) */}
+          <div className="relative flex h-[50px] w-[50px] shrink-0 items-center justify-center overflow-visible">
+            {(effectiveMyRank.equippedFrameId ?? userProfile.equippedFrameId) === OFFICIAL_ADMIN_FRAME_ID &&
+            (effectiveMyRank.isOfficialAdmin ||
+              isOfficialAppAdminRole(effectiveMyRank.accountRole) ||
+              isOfficialAppAdminRole(userProfile.accountRole) ||
+              Boolean(userProfile.isOfficialAdmin)) ? (
+              <AvatarArt
+                avatar={{
+                  ...userProfile,
+                  photoUrl: (effectiveMyRank.photoUrl ?? userProfile.photoUrl) || undefined,
+                  equippedFrameId: OFFICIAL_ADMIN_FRAME_ID,
+                  isOfficialAdmin: true,
+                }}
+                size={32}
+                frameId={OFFICIAL_ADMIN_FRAME_ID}
+              />
+            ) : (
+              <>
+                <div className="relative z-0 flex h-[38px] w-[38px] items-center justify-center overflow-hidden rounded-full bg-[#081A35]">
+                  <AvatarArt
+                    avatar={{
+                      ...userProfile,
+                      photoUrl: (effectiveMyRank.photoUrl ?? userProfile.photoUrl) || undefined,
+                      equippedFrameId: undefined,
+                      seatFrameNumber: undefined,
+                    }}
+                    size={38}
+                  />
+                </div>
+                <img
+                  src={resolveAssetUrl('/assets/ranking/my_rank_avatar_ring.webp')}
+                  alt=""
+                  aria-hidden="true"
+                  loading="lazy"
+                  decoding="async"
+                  draggable={false}
+                  className="pointer-events-none absolute inset-0 z-10 h-full w-full object-contain select-none"
+                />
+              </>
+            )}
+          </div>
+
+          {/* My Rank + Live Category Score */}
+          <div className="min-w-0 flex-1">
+            <p className="truncate text-[13.5px] font-black tracking-tight text-white">My Rank</p>
+            <p className="truncate font-mono-tabular text-[11px] font-semibold text-emerald-200/90">
+              {activeCategory} : {formatCompactNumber(effectiveMyRank.score)}
+            </p>
+          </div>
+
+          {/* Glowing Emerald "You" Pill */}
+          <button
+            type="button"
+            onClick={handleSelfInspect}
+            className="inline-flex min-h-[34px] shrink-0 items-center gap-1.5 rounded-full border border-emerald-300/80 bg-gradient-to-b from-emerald-500/85 via-teal-600/85 to-emerald-800/90 px-4 py-1 text-xs font-extrabold text-white shadow-[0_0_16px_rgba(16,185,129,0.55),inset_0_1px_0_rgba(255,255,255,0.35)] transition hover:brightness-110 active:scale-95"
+          >
+            <User className="h-3.5 w-3.5 fill-emerald-100 text-emerald-100" />
+            <span>You</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Functional Ranking Rules & Rewards Modal (Trophy Icon) */}
+      {showRulesModal && (
+        <div
+          className="fixed inset-0 z-[80] flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+          onClick={() => setShowRulesModal(false)}
+        >
+          <div
+            className="w-full max-w-md rounded-3xl border border-amber-400/40 bg-[#061126] p-5 text-white shadow-[0_24px_64px_rgba(0,0,0,0.9)]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-white/10 pb-3">
+              <div className="flex items-center gap-2">
+                <Trophy className="h-5 w-5 text-amber-300" />
+                <h3 className="text-base font-black text-amber-200">OG VELOCITY Ranking Rules</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowRulesModal(false)}
+                className="rounded-full p-1 text-slate-400 hover:bg-white/10 hover:text-white"
+                aria-label="Close Ranking Rules"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="mt-3 space-y-2.5 text-xs text-slate-200">
+              {CATEGORIES.map((c) => (
+                <div
+                  key={c.id}
+                  className="flex items-start gap-2.5 rounded-xl border border-white/10 bg-[#0A1A36]/90 p-2.5"
+                >
+                  <div className="mt-0.5">{renderCategoryIcon(c.id, true)}</div>
+                  <div>
+                    <p className="font-extrabold text-white">{c.id}</p>
+                    <p className="text-[11px] text-slate-300">{c.desc}</p>
+                  </div>
+                </div>
+              ))}
+              <p className="pt-1 text-[11px] text-slate-400">
+                Leaderboards rank Top 1–50 real players across Today, Yesterday, This Week, and Celebrity (All-Time) and update automatically in real time.
+              </p>
+            </div>
+
+            <div className="mt-4 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowRulesModal(false);
+                  onGetGifts();
+                }}
+                className="rounded-xl bg-gradient-to-r from-amber-400 to-yellow-500 px-4 py-2 text-xs font-black text-slate-950"
+              >
+                Boost Rank
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowRulesModal(false)}
+                className="rounded-xl border border-white/15 bg-white/5 px-4 py-2 text-xs font-bold text-white"
+              >
+                Got It
+              </button>
+            </div>
+          </div>
         </div>
       )}
-
-      {/* Ranks #4+ Neon Cosmic Rows */}
-      <div className="relative z-10 space-y-1.5 px-3 pb-3">
-        {restRows.map((row, idx) => {
-          const ringAccent =
-            idx % 3 === 0
-              ? 'border-purple-400/55 shadow-[0_0_14px_rgba(168,85,247,0.3)]'
-              : idx % 3 === 1
-                ? 'border-sky-400/55 shadow-[0_0_14px_rgba(56,189,248,0.28)]'
-                : 'border-amber-400/55 shadow-[0_0_14px_rgba(251,191,36,0.28)]';
-          return (
-            <button
-              key={`${activeCategory}-${row.rank}-${row.uid}`}
-              type="button"
-              onClick={() => handleRowClick(row)}
-              className={`flex w-full items-center justify-between gap-2.5 rounded-2xl border bg-gradient-to-r from-[#1A0D35]/95 via-[#120726]/95 to-[#221042]/95 px-3 py-2 text-left transition-transform hover:scale-[1.01] ${ringAccent}`}
-            >
-              <div className="flex min-w-0 items-center gap-2.5">
-                <div
-                  className="flex h-7 w-7 shrink-0 items-center justify-center border border-amber-300/45 bg-[#241145] font-mono-tabular text-xs font-extrabold text-white"
-                  style={{
-                    clipPath: 'polygon(50% 2%, 95% 26%, 95% 74%, 50% 98%, 5% 74%, 5% 26%)',
-                  }}
-                >
-                  {row.rank}
-                </div>
-
-                <div
-                  className={
-                    row.avatar.seatFrameNumber || row.avatar.equippedFrameId
-                      ? 'shrink-0 overflow-visible'
-                      : 'shrink-0 rounded-full border-2 border-purple-400/75 p-0.5 shadow-[0_0_12px_rgba(192,132,252,0.5)]'
-                  }
-                >
-                  <AvatarArt avatar={row.avatar} size={34} />
-                </div>
-
-                <div className="flex min-w-0 items-center gap-1.5">
-                  <span
-                    className="truncate text-xs font-bold"
-                    style={getVipNameStyle(row.vipLevel)}
-                  >
-                    {row.name}
-                  </span>
-                  {activeCategory === 'Room' && row.roomLevel ? (
-                    <RoomLevelBadgeArt level={row.roomLevel} size={16} />
-                  ) : (
-                    <VipBadgeArt level={row.vipLevel} size={17} />
-                  )}
-                </div>
-              </div>
-
-              <div className="flex shrink-0 items-center gap-1.5 font-mono-tabular">
-                <Heart className="h-3.5 w-3.5 fill-pink-500 text-pink-500" />
-                <div className="text-right">
-                  <div className="text-xs font-extrabold text-white">
-                    {row.score.toLocaleString()}
-                  </div>
-                  <div className="text-[9px] text-purple-200">{metricLabel}</div>
-                </div>
-              </div>
-            </button>
-          );
-        })}
-      </div>
-
-      {/* Bottom Sticky Neon "YOU" Bar + "Get gifts" Button */}
-      <div className="relative z-10 flex items-center justify-between gap-2 border-t border-purple-400/45 bg-gradient-to-r from-[#1A0D35] via-[#2B1252] to-[#1A0D35] px-3.5 py-2.5 shadow-[0_-4px_24px_rgba(168,85,247,0.3)]">
-        <div className="flex min-w-0 items-center gap-2.5">
-          <div className="text-center leading-tight">
-            <div className="text-[10px] font-extrabold text-purple-200">YOU</div>
-            <div className="font-mono-tabular text-xs font-black text-white">{userRankText}</div>
-          </div>
-
-          <div
-            className={
-              userProfile.seatFrameNumber || userProfile.equippedFrameId
-                ? 'shrink-0 overflow-visible'
-                : 'rounded-full border-2 border-purple-400 p-0.5 shadow-[0_0_12px_rgba(192,132,252,0.65)]'
-            }
-          >
-            <AvatarArt avatar={userProfile} size={34} />
-          </div>
-
-          <div className="min-w-0">
-            <div className="flex items-center gap-1">
-              <span
-                className="truncate text-xs font-bold"
-                style={getVipNameStyle(userVipLevel)}
-              >
-                {userProfile.name}
-              </span>
-              {userVipLevel > 0 ? (
-                <VipBadgeArt level={userVipLevel} size={16} />
-              ) : (
-                <span className="rounded-full bg-white/10 px-1.5 py-0.5 font-mono-tabular text-[9px] font-bold text-slate-300">
-                  VIP 0
-                </span>
-              )}
-            </div>
-            <div className="font-mono-tabular text-[11px] font-bold text-slate-100">
-              {metricLabel} {userMetricScore.toLocaleString()}
-            </div>
-          </div>
-        </div>
-
-        <button
-          type="button"
-          onClick={onGetGifts}
-          className="inline-flex shrink-0 items-center gap-1.5 rounded-2xl bg-gradient-to-r from-[#9333EA] to-[#EC4899] px-3.5 py-2 text-xs font-extrabold text-white shadow-[0_0_18px_rgba(236,72,153,0.55)] hover:opacity-95"
-        >
-          <Gift className="h-3.5 w-3.5" />
-          <span>Get gifts</span>
-        </button>
-      </div>
-    </section>
+    </div>
   );
 };

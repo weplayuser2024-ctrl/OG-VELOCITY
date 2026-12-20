@@ -9,6 +9,10 @@ service cloud.firestore {
       return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function isValidCompositeId(id) {
+      return id is string && id.size() >= 3 && id.size() <= 256 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
     function incoming() {
       return request.resource.data;
     }
@@ -36,15 +40,41 @@ service cloud.firestore {
 
     function isAdmin() {
       return isBootstrapSuperAdmin() ||
-        (isVerifiedUser() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
+        (isVerifiedUser() &&
+         exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
+         get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.active == true);
+    }
+
+    function isOfficialAdmin() {
+      return isBootstrapSuperAdmin() ||
+        (isVerifiedUser() &&
+         exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
+         get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.active == true &&
+         get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.role in ['admin', 'super_admin']);
+    }
+
+    function isValidAdminExclusiveFrame(data, userId) {
+      return data.keys().hasAll(['uid', 'publicId', 'frameId', 'role', 'permanent', 'active', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'publicId', 'frameId', 'role', 'permanent', 'active', 'assignedByUid', 'createdAt', 'updatedAt']) &&
+        data.uid is string && data.uid == userId && isValidId(data.uid) &&
+        data.publicId is string && data.publicId.size() >= 1 && data.publicId.size() <= 24 && data.publicId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.frameId == 'frame-official-admin' &&
+        data.role in ['admin', 'super_admin'] &&
+        data.permanent == true &&
+        data.active is bool &&
+        (!('assignedByUid' in data) || data.assignedByUid == null || isValidId(data.assignedByUid)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
     }
 
     function isValidPublicProfile(data, userId) {
       return data.keys().hasAll(['uid', 'publicId', 'name', 'handle', 'online', 'createdAt', 'updatedAt']) &&
         data.keys().hasOnly([
           'uid', 'publicId', 'name', 'handle', 'photoUrl',
-          'equippedFrameId', 'vipLevel', 'charmLevel', 'online',
-          'lastSeenAt', 'createdAt', 'updatedAt'
+          'equippedFrameId', 'gender', 'age', 'profileCompleted',
+          'vipLevel', 'charmLevel', 'familyId', 'familyCode',
+          'familyName', 'familySign', 'familyLevel', 'familyFrameId',
+          'online', 'lastSeenAt', 'createdAt', 'updatedAt'
         ]) &&
         data.uid is string && data.uid == userId && isValidId(data.uid) &&
         data.publicId is string && data.publicId.size() >= 1 && data.publicId.size() <= 24 && data.publicId.matches('^[a-zA-Z0-9_\\-]+$') &&
@@ -52,8 +82,17 @@ service cloud.firestore {
         data.handle is string && data.handle.size() >= 1 && data.handle.size() <= 48 &&
         (!('photoUrl' in data) || data.photoUrl == null || (data.photoUrl is string && data.photoUrl.size() <= 1024)) &&
         (!('equippedFrameId' in data) || data.equippedFrameId == null || (data.equippedFrameId is string && data.equippedFrameId.size() <= 64)) &&
-        (!('vipLevel' in data) || (data.vipLevel is int && data.vipLevel >= 0 && data.vipLevel <= 18)) &&
+        (!('gender' in data) || (data.gender in ['Male', 'Female', 'Other'])) &&
+        (!('age' in data) || (data.age is int && data.age >= 13 && data.age <= 120)) &&
+        (!('profileCompleted' in data) || data.profileCompleted is bool) &&
+        (!('vipLevel' in data) || (data.vipLevel is int && data.vipLevel >= 0 && data.vipLevel <= 20)) &&
         (!('charmLevel' in data) || (data.charmLevel is int && data.charmLevel >= 0 && data.charmLevel <= 30)) &&
+        (!('familyId' in data) || data.familyId == null || (data.familyId is string && data.familyId.size() <= 128)) &&
+        (!('familyCode' in data) || data.familyCode == null || (data.familyCode is string && data.familyCode.size() <= 16)) &&
+        (!('familyName' in data) || data.familyName == null || (data.familyName is string && data.familyName.size() <= 64)) &&
+        (!('familySign' in data) || data.familySign == null || (data.familySign is string && data.familySign.size() <= 12)) &&
+        (!('familyLevel' in data) || data.familyLevel == null || (data.familyLevel is int && data.familyLevel >= 1 && data.familyLevel <= 20)) &&
+        (!('familyFrameId' in data) || data.familyFrameId == null || (data.familyFrameId is string && data.familyFrameId.size() <= 64)) &&
         data.online is bool &&
         (!('lastSeenAt' in data) || data.lastSeenAt is timestamp) &&
         data.createdAt is timestamp &&
@@ -122,13 +161,270 @@ service cloud.firestore {
 
     function isValidChatMessage(data) {
       return data.keys().hasAll(['senderUid', 'recipientUid', 'body', 'createdAt']) &&
-        data.keys().hasOnly(['senderUid', 'recipientUid', 'body', 'createdAt', 'readAt']) &&
+        data.keys().hasOnly([
+          'senderUid', 'recipientUid', 'body', 'kind', 'imageUrl',
+          'emoteNumber', 'giftId', 'giftName', 'giftCost', 'giftCharm',
+          'customMessage', 'createdAt', 'readAt'
+        ]) &&
         isValidId(data.senderUid) &&
         isValidId(data.recipientUid) &&
         data.senderUid != data.recipientUid &&
         data.body is string && data.body.size() >= 1 && data.body.size() <= 1000 &&
+        (!('kind' in data) || (data.kind in ['chat', 'photo', 'emote', 'gift'])) &&
+        (!('imageUrl' in data) || data.imageUrl == null || (data.imageUrl is string && data.imageUrl.size() <= 2048)) &&
+        (!('emoteNumber' in data) || (data.emoteNumber is int && data.emoteNumber >= 1 && data.emoteNumber <= 50)) &&
+        (!('giftId' in data) || (data.giftId is string && data.giftId.size() <= 64)) &&
+        (!('giftName' in data) || (data.giftName is string && data.giftName.size() <= 80)) &&
+        (!('giftCost' in data) || (data.giftCost is int && data.giftCost >= 0)) &&
+        (!('giftCharm' in data) || (data.giftCharm is int && data.giftCharm >= 0)) &&
+        (!('customMessage' in data) || data.customMessage == null || (data.customMessage is string && data.customMessage.size() <= 80)) &&
         data.createdAt is timestamp &&
         (!('readAt' in data) || data.readAt is timestamp);
+    }
+
+    function isValidVoiceRoomDoc(data, roomId) {
+      return data.keys().hasAll(['roomId', 'ownerUid', 'roomLevel', 'roomXp', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'roomId', 'roomCode', 'title', 'ownerUid', 'ownerPublicId',
+          'adminUids', 'status',
+          'roomMode', 'roomLevel', 'roomXp', 'topMiddleSeatUid',
+          'topMiddleSeatPublicId', 'topMiddleSeatName', 'topMiddleSeatPhotoUrl',
+          'topMiddleSeatVip', 'updatedAt'
+        ]) &&
+        data.roomId is string && data.roomId == roomId && isValidId(data.roomId) &&
+        (!('roomCode' in data) || (data.roomCode is string && data.roomCode.size() <= 32)) &&
+        (!('title' in data) || (data.title is string && data.title.size() <= 80)) &&
+        isValidId(data.ownerUid) &&
+        (!('ownerPublicId' in data) || (data.ownerPublicId is string && data.ownerPublicId.size() <= 24)) &&
+        (!('adminUids' in data) || (data.adminUids is list && data.adminUids.size() <= 20)) &&
+        (!('status' in data) || (data.status in ['active', 'closed'])) &&
+        (!('roomMode' in data) || (data.roomMode is string && data.roomMode.size() <= 32)) &&
+        data.roomLevel is int && data.roomLevel >= 1 && data.roomLevel <= 30 &&
+        data.roomXp is int && data.roomXp >= 0 &&
+        (!('topMiddleSeatUid' in data) || data.topMiddleSeatUid == null || isValidId(data.topMiddleSeatUid)) &&
+        (!('topMiddleSeatPublicId' in data) || data.topMiddleSeatPublicId == null || (data.topMiddleSeatPublicId is string && data.topMiddleSeatPublicId.size() <= 24)) &&
+        (!('topMiddleSeatName' in data) || data.topMiddleSeatName == null || (data.topMiddleSeatName is string && data.topMiddleSeatName.size() <= 64)) &&
+        (!('topMiddleSeatPhotoUrl' in data) || data.topMiddleSeatPhotoUrl == null || (data.topMiddleSeatPhotoUrl is string && data.topMiddleSeatPhotoUrl.size() <= 1024)) &&
+        (!('topMiddleSeatVip' in data) || data.topMiddleSeatVip == null || (data.topMiddleSeatVip is int && data.topMiddleSeatVip >= 0 && data.topMiddleSeatVip <= 20)) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidVoiceRoomUserTag(data, roomId, userId) {
+      return data.keys().hasAll(['roomId', 'uid', 'publicId', 'tag', 'updatedAt']) &&
+        data.keys().hasOnly(['roomId', 'uid', 'publicId', 'userName', 'tag', 'updatedAt']) &&
+        data.roomId is string && data.roomId == roomId && isValidId(data.roomId) &&
+        data.uid is string && data.uid == userId && isValidId(data.uid) &&
+        data.publicId is string && data.publicId.size() >= 1 && data.publicId.size() <= 24 &&
+        (!('userName' in data) || (data.userName is string && data.userName.size() <= 64)) &&
+        data.tag in ['Bro', 'Bestie', 'Sister', 'Sis', 'Soulmate', 'Soulmates', 'Lover', 'Guardian', 'Confident', ''] &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidVoiceRoomPoints(data, roomId, userId) {
+      return data.keys().hasAll(['roomId', 'uid', 'publicId', 'pts', 'updatedAt']) &&
+        data.keys().hasOnly(['roomId', 'uid', 'publicId', 'userName', 'pts', 'totalRoomPts', 'lastReason', 'updatedAt']) &&
+        data.roomId is string && data.roomId == roomId && isValidId(data.roomId) &&
+        data.uid is string && data.uid == userId && isValidId(data.uid) &&
+        data.publicId is string && data.publicId.size() >= 1 && data.publicId.size() <= 24 &&
+        (!('userName' in data) || (data.userName is string && data.userName.size() <= 64)) &&
+        data.pts is int && data.pts >= 0 &&
+        (!('totalRoomPts' in data) || (data.totalRoomPts is int && data.totalRoomPts >= 0)) &&
+        (!('lastReason' in data) || (data.lastReason is string && data.lastReason.size() <= 160)) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidVoiceRoomSeat(data, roomId, seatId) {
+      return data.keys().hasAll(['roomId', 'seatId', 'seatIndex', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'roomId', 'seatId', 'seatIndex', 'occupantUid', 'occupantPublicId',
+          'occupantName', 'occupantPhotoUrl', 'vipLevel', 'familySign', 'isMuted', 'updatedAt'
+        ]) &&
+        data.roomId is string && data.roomId == roomId && isValidId(data.roomId) &&
+        data.seatId is string && data.seatId == seatId && isValidId(data.seatId) &&
+        data.seatIndex is int && data.seatIndex >= 0 && data.seatIndex <= 24 &&
+        (!('occupantUid' in data) || data.occupantUid == null || isValidId(data.occupantUid)) &&
+        (!('occupantPublicId' in data) || data.occupantPublicId == null || (data.occupantPublicId is string && data.occupantPublicId.size() <= 24)) &&
+        (!('occupantName' in data) || data.occupantName == null || (data.occupantName is string && data.occupantName.size() <= 64)) &&
+        (!('occupantPhotoUrl' in data) || data.occupantPhotoUrl == null || (data.occupantPhotoUrl is string && data.occupantPhotoUrl.size() <= 1024)) &&
+        (!('vipLevel' in data) || data.vipLevel == null || (data.vipLevel is int && data.vipLevel >= 0 && data.vipLevel <= 20)) &&
+        (!('familySign' in data) || data.familySign == null || (data.familySign is string && data.familySign.size() <= 12)) &&
+        (!('isMuted' in data) || data.isMuted == null || data.isMuted is bool) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidGiftTransaction(data, txId) {
+      return data.keys().hasAll(['txId', 'senderUid', 'recipientUid', 'giftId', 'giftName', 'quantity', 'coinsSpent', 'createdAt']) &&
+        data.keys().hasOnly([
+          'txId', 'senderUid', 'senderPublicId', 'senderName',
+          'recipientUid', 'recipientPublicId', 'recipientName',
+          'giftId', 'giftName', 'quantity', 'coinsSpent',
+          'charmAwarded', 'roomId', 'customMessage', 'createdAt'
+        ]) &&
+        data.txId is string && data.txId == txId && isValidId(data.txId) &&
+        isValidId(data.senderUid) &&
+        isValidId(data.recipientUid) &&
+        (!('senderPublicId' in data) || (data.senderPublicId is string && data.senderPublicId.size() <= 24)) &&
+        (!('senderName' in data) || (data.senderName is string && data.senderName.size() <= 64)) &&
+        (!('recipientPublicId' in data) || (data.recipientPublicId is string && data.recipientPublicId.size() <= 24)) &&
+        (!('recipientName' in data) || (data.recipientName is string && data.recipientName.size() <= 64)) &&
+        data.giftId is string && data.giftId.size() >= 1 && data.giftId.size() <= 64 &&
+        data.giftName is string && data.giftName.size() >= 1 && data.giftName.size() <= 80 &&
+        data.quantity is int && data.quantity >= 1 && data.quantity <= 999 &&
+        data.coinsSpent is int && data.coinsSpent >= 0 &&
+        (!('charmAwarded' in data) || (data.charmAwarded is int && data.charmAwarded >= 0)) &&
+        (!('roomId' in data) || data.roomId == null || isValidId(data.roomId)) &&
+        (!('customMessage' in data) || data.customMessage == null || (data.customMessage is string && data.customMessage.size() <= 80)) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidAppConfig(data, configId) {
+      return data.keys().hasAll(['configId', 'voicePtsEnabled', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'configId', 'voicePtsEnabled', 'voicePtsJoin', 'voicePtsPerMinute',
+          'voicePtsChat', 'voicePtsEmote', 'voicePtsGift', 'voicePtsCooldownSec',
+          'voicePtsDailyCap', 'updatedByUid', 'updatedAt'
+        ]) &&
+        data.configId is string && data.configId == configId && isValidId(data.configId) &&
+        data.voicePtsEnabled is bool &&
+        (!('voicePtsJoin' in data) || (data.voicePtsJoin is int && data.voicePtsJoin >= 0 && data.voicePtsJoin <= 50000)) &&
+        (!('voicePtsPerMinute' in data) || (data.voicePtsPerMinute is int && data.voicePtsPerMinute >= 0 && data.voicePtsPerMinute <= 50000)) &&
+        (!('voicePtsChat' in data) || (data.voicePtsChat is int && data.voicePtsChat >= 0 && data.voicePtsChat <= 5000)) &&
+        (!('voicePtsEmote' in data) || (data.voicePtsEmote is int && data.voicePtsEmote >= 0 && data.voicePtsEmote <= 5000)) &&
+        (!('voicePtsGift' in data) || (data.voicePtsGift is int && data.voicePtsGift >= 0 && data.voicePtsGift <= 5000)) &&
+        (!('voicePtsCooldownSec' in data) || (data.voicePtsCooldownSec is int && data.voicePtsCooldownSec >= 0 && data.voicePtsCooldownSec <= 3600)) &&
+        (!('voicePtsDailyCap' in data) || (data.voicePtsDailyCap is int && data.voicePtsDailyCap >= 0 && data.voicePtsDailyCap <= 1000000)) &&
+        (!('updatedByUid' in data) || isValidId(data.updatedByUid)) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidFamilyDoc(data, familyId) {
+      return data.keys().hasAll(['familyId', 'familyCode', 'name', 'sign', 'leaderUid', 'level', 'weeklyActivity', 'totalActivity', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'familyId', 'familyCode', 'name', 'sign', 'logoUrl', 'frameId', 'decorationId',
+          'intro', 'announcement', 'leaderUid', 'level', 'totalActivity', 'weeklyActivity',
+          'treasuryFunds', 'barrierCount', 'protectionPoints', 'memberCount', 'maxMembers',
+          'freeToJoin', 'approvalRequired', 'status', 'updatedAt'
+        ]) &&
+        data.familyId is string && data.familyId == familyId && isValidId(data.familyId) &&
+        data.familyCode is string && data.familyCode.size() >= 6 && data.familyCode.size() <= 12 &&
+        data.name is string && data.name.size() >= 2 && data.name.size() <= 64 &&
+        data.sign is string && data.sign.size() >= 1 && data.sign.size() <= 12 &&
+        (!('logoUrl' in data) || data.logoUrl == null || (data.logoUrl is string && data.logoUrl.size() <= 1024)) &&
+        (!('frameId' in data) || (data.frameId is string && data.frameId.size() <= 64)) &&
+        (!('decorationId' in data) || (data.decorationId is string && data.decorationId.size() <= 64)) &&
+        (!('intro' in data) || (data.intro is string && data.intro.size() <= 400)) &&
+        (!('announcement' in data) || (data.announcement is string && data.announcement.size() <= 400)) &&
+        isValidId(data.leaderUid) &&
+        data.level is int && data.level >= 1 && data.level <= 20 &&
+        data.totalActivity is int && data.totalActivity >= 0 &&
+        data.weeklyActivity is int && data.weeklyActivity >= 0 &&
+        (!('treasuryFunds' in data) || (data.treasuryFunds is int && data.treasuryFunds >= 0)) &&
+        (!('barrierCount' in data) || (data.barrierCount is int && data.barrierCount >= 0)) &&
+        (!('protectionPoints' in data) || (data.protectionPoints is int && data.protectionPoints >= 0)) &&
+        (!('memberCount' in data) || (data.memberCount is int && data.memberCount >= 1 && data.memberCount <= 500)) &&
+        (!('maxMembers' in data) || (data.maxMembers is int && data.maxMembers >= 10 && data.maxMembers <= 500)) &&
+        (!('freeToJoin' in data) || data.freeToJoin is bool) &&
+        (!('approvalRequired' in data) || data.approvalRequired is bool) &&
+        (!('status' in data) || (data.status in ['active', 'suspended'])) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidFamilyMemberDoc(data, familyId, userId) {
+      return data.keys().hasAll(['familyId', 'uid', 'role', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'familyId', 'uid', 'name', 'role', 'weeklyGoldDonated', 'lifetimeGoldDonated',
+          'weeklyActivityDonated', 'lifetimeActivityDonated', 'gachaCards', 'updatedAt'
+        ]) &&
+        data.familyId is string && data.familyId == familyId && isValidId(data.familyId) &&
+        data.uid is string && data.uid == userId && isValidId(data.uid) &&
+        (!('name' in data) || (data.name is string && data.name.size() <= 64)) &&
+        data.role in ['leader', 'deputy', 'deputy_leader', 'admin', 'elder', 'member'] &&
+        (!('weeklyGoldDonated' in data) || (data.weeklyGoldDonated is int && data.weeklyGoldDonated >= 0)) &&
+        (!('lifetimeGoldDonated' in data) || (data.lifetimeGoldDonated is int && data.lifetimeGoldDonated >= 0)) &&
+        (!('weeklyActivityDonated' in data) || (data.weeklyActivityDonated is int && data.weeklyActivityDonated >= 0)) &&
+        (!('lifetimeActivityDonated' in data) || (data.lifetimeActivityDonated is int && data.lifetimeActivityDonated >= 0)) &&
+        (!('gachaCards' in data) || (data.gachaCards is int && data.gachaCards >= 0)) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidFamilyMessageDoc(data, familyId, messageId) {
+      return data.keys().hasAll(['familyId', 'messageId', 'senderUid', 'senderName', 'kind', 'body', 'createdAt']) &&
+        data.keys().hasOnly([
+          'familyId', 'messageId', 'senderUid', 'senderName', 'senderRole',
+          'kind', 'body', 'imageUrl', 'emoteId', 'createdAt'
+        ]) &&
+        data.familyId is string && data.familyId == familyId && isValidId(data.familyId) &&
+        data.messageId is string && data.messageId == messageId && isValidId(data.messageId) &&
+        isValidId(data.senderUid) &&
+        data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 64 &&
+        (!('senderRole' in data) || (data.senderRole in ['leader', 'deputy', 'deputy_leader', 'admin', 'elder', 'member', 'system'])) &&
+        data.kind in ['text', 'image', 'emote', 'gift', 'system'] &&
+        data.body is string && data.body.size() >= 1 && data.body.size() <= 1000 &&
+        (!('imageUrl' in data) || data.imageUrl == null || (data.imageUrl is string && data.imageUrl.size() <= 2048)) &&
+        (!('emoteId' in data) || data.emoteId == null || (data.emoteId is string && data.emoteId.size() <= 64)) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidFamilyNewsDoc(data, newsId) {
+      return data.keys().hasAll(['newsId', 'scope', 'familyId', 'familyName', 'eventType', 'title', 'body', 'createdAt']) &&
+        data.keys().hasOnly([
+          'newsId', 'scope', 'familyId', 'familyName', 'familyCode',
+          'actorUid', 'actorName', 'eventType', 'title', 'body', 'createdAt'
+        ]) &&
+        data.newsId is string && data.newsId == newsId && isValidId(data.newsId) &&
+        data.scope in ['world', 'family', 'both'] &&
+        isValidId(data.familyId) &&
+        data.familyName is string && data.familyName.size() >= 1 && data.familyName.size() <= 64 &&
+        (!('familyCode' in data) || (data.familyCode is string && data.familyCode.size() <= 12)) &&
+        (!('actorUid' in data) || data.actorUid == null || isValidId(data.actorUid)) &&
+        (!('actorName' in data) || data.actorName == null || (data.actorName is string && data.actorName.size() <= 64)) &&
+        data.eventType is string && data.eventType.size() >= 1 && data.eventType.size() <= 48 &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 160 &&
+        data.body is string && data.body.size() >= 1 && data.body.size() <= 500 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidManagedChestDoc(data, chestId) {
+      return data.keys().hasAll(['chestId', 'name', 'category', 'enabled', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'chestId', 'name', 'description', 'category',
+          'coverImageUrl', 'closedImageUrl', 'openedImageUrl',
+          'openingAnimationStyle', 'enabled', 'rewardCount', 'updatedByUid', 'updatedAt'
+        ]) &&
+        data.chestId is string && data.chestId == chestId && isValidId(data.chestId) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 96 &&
+        (!('description' in data) || data.description == null || (data.description is string && data.description.size() <= 400)) &&
+        data.category in ['global', 'family', 'event', 'vip'] &&
+        (!('coverImageUrl' in data) || data.coverImageUrl == null || (data.coverImageUrl is string && data.coverImageUrl.size() <= 2048)) &&
+        (!('closedImageUrl' in data) || data.closedImageUrl == null || (data.closedImageUrl is string && data.closedImageUrl.size() <= 2048)) &&
+        (!('openedImageUrl' in data) || data.openedImageUrl == null || (data.openedImageUrl is string && data.openedImageUrl.size() <= 2048)) &&
+        (!('openingAnimationStyle' in data) || (data.openingAnimationStyle is string && data.openingAnimationStyle.size() <= 48)) &&
+        data.enabled is bool &&
+        (!('rewardCount' in data) || (data.rewardCount is int && data.rewardCount >= 0 && data.rewardCount <= 100)) &&
+        (!('updatedByUid' in data) || data.updatedByUid == null || isValidId(data.updatedByUid)) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidManagedGachaDoc(data, gachaId) {
+      return data.keys().hasAll(['gachaId', 'name', 'costCurrency', 'enabled', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'gachaId', 'name', 'description', 'coverImageUrl',
+          'openingAnimationStyle', 'costCurrency', 'costPerSpin',
+          'freeDailyAttempts', 'dailySpinLimit', 'enabled', 'rewardCount', 'updatedByUid', 'updatedAt'
+        ]) &&
+        data.gachaId is string && data.gachaId == gachaId && isValidId(data.gachaId) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 96 &&
+        (!('description' in data) || data.description == null || (data.description is string && data.description.size() <= 400)) &&
+        (!('coverImageUrl' in data) || data.coverImageUrl == null || (data.coverImageUrl is string && data.coverImageUrl.size() <= 2048)) &&
+        (!('openingAnimationStyle' in data) || (data.openingAnimationStyle is string && data.openingAnimationStyle.size() <= 48)) &&
+        data.costCurrency in ['gacha_cards', 'coins'] &&
+        (!('costPerSpin' in data) || (data.costPerSpin is int && data.costPerSpin >= 0 && data.costPerSpin <= 100000000)) &&
+        (!('freeDailyAttempts' in data) || (data.freeDailyAttempts is int && data.freeDailyAttempts >= 0 && data.freeDailyAttempts <= 100)) &&
+        (!('dailySpinLimit' in data) || (data.dailySpinLimit is int && data.dailySpinLimit >= 0 && data.dailySpinLimit <= 10000)) &&
+        data.enabled is bool &&
+        (!('rewardCount' in data) || (data.rewardCount is int && data.rewardCount >= 0 && data.rewardCount <= 100)) &&
+        (!('updatedByUid' in data) || data.updatedByUid == null || isValidId(data.updatedByUid)) &&
+        data.updatedAt is timestamp;
     }
 
     match /test/{testId} {
@@ -143,9 +439,25 @@ service cloud.firestore {
         incoming().keys().hasAll(['uid', 'role', 'active', 'createdAt']) &&
         incoming().keys().hasOnly(['uid', 'role', 'active', 'createdAt', 'updatedAt']) &&
         incoming().uid == userId &&
-        incoming().role in ['super_admin', 'admin', 'moderator', 'support_staff'] &&
+        incoming().role in ['super_admin', 'admin', 'game_admin', 'moderator', 'support_staff'] &&
         incoming().active is bool;
       allow delete: if isValidId(userId) && isBootstrapSuperAdmin();
+    }
+
+    match /adminExclusiveFrames/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isOfficialAdmin());
+      allow list: if isOfficialAdmin();
+      allow create, update: if isValidId(userId) &&
+        isOfficialAdmin() &&
+        isValidAdminExclusiveFrame(incoming(), userId) &&
+        incoming().updatedAt == request.time &&
+        (
+          (userId == request.auth.uid && isOfficialAdmin()) ||
+          (exists(/databases/$(database)/documents/admins/$(userId)) &&
+           get(/databases/$(database)/documents/admins/$(userId)).data.active == true &&
+           get(/databases/$(database)/documents/admins/$(userId)).data.role in ['admin', 'super_admin'])
+        );
+      allow delete: if isValidId(userId) && isOfficialAdmin();
     }
 
     match /userPublicProfiles/{userId} {
@@ -154,6 +466,7 @@ service cloud.firestore {
       allow create: if isValidId(userId) &&
         isOwner(userId) &&
         isValidPublicProfile(incoming(), userId) &&
+        (!('equippedFrameId' in incoming()) || incoming().equippedFrameId != 'frame-official-admin' || isOfficialAdmin()) &&
         incoming().vipLevel == 0 &&
         incoming().charmLevel == 0 &&
         incoming().createdAt == request.time &&
@@ -163,11 +476,17 @@ service cloud.firestore {
           isAdmin() ||
           (
             isOwner(userId) &&
+            (!('equippedFrameId' in incoming()) || incoming().equippedFrameId != 'frame-official-admin' || isOfficialAdmin()) &&
             incoming().uid == existing().uid &&
             incoming().publicId == existing().publicId &&
             incoming().createdAt == existing().createdAt &&
             incoming().updatedAt == request.time &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'handle', 'photoUrl', 'equippedFrameId', 'online', 'lastSeenAt', 'updatedAt'])
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'handle', 'photoUrl', 'equippedFrameId',
+              'gender', 'age', 'profileCompleted',
+              'familyId', 'familyCode', 'familyName', 'familySign', 'familyLevel', 'familyFrameId',
+              'online', 'lastSeenAt', 'updatedAt'
+            ])
           )
         );
       allow delete: if false;
@@ -305,6 +624,440 @@ service cloud.firestore {
           incoming().diff(existing()).affectedKeys().hasOnly(['readAt']);
         allow delete: if false;
       }
+    }
+
+    function isRoomController(roomData) {
+      return isAdmin() ||
+        roomData.ownerUid == request.auth.uid ||
+        ('adminUids' in roomData && request.auth.uid in roomData.adminUids);
+    }
+
+    function isRoomOpen(roomData) {
+      return !('status' in roomData) || roomData.status != 'closed';
+    }
+
+    match /voiceRooms/{roomId} {
+      allow get: if isValidId(roomId) && isVerifiedUser();
+      allow list: if isVerifiedUser() && resource.data.roomId is string;
+      allow create: if isValidId(roomId) &&
+        isVerifiedUser() &&
+        isValidVoiceRoomDoc(incoming(), roomId) &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            incoming().ownerUid == request.auth.uid &&
+            (incoming().topMiddleSeatUid == null || incoming().topMiddleSeatUid == request.auth.uid)
+          )
+        );
+      allow update: if isValidId(roomId) &&
+        isVerifiedUser() &&
+        isValidVoiceRoomDoc(incoming(), roomId) &&
+        incoming().roomId == existing().roomId &&
+        incoming().ownerUid == existing().ownerUid &&
+        (!('roomCode' in existing()) || incoming().roomCode == existing().roomCode) &&
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          (
+            (existing().ownerUid == request.auth.uid || ('adminUids' in existing() && request.auth.uid in existing().adminUids)) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'title', 'status', 'adminUids', 'roomMode', 'roomLevel', 'roomXp', 'updatedAt',
+              'topMiddleSeatUid', 'topMiddleSeatPublicId', 'topMiddleSeatName',
+              'topMiddleSeatPhotoUrl', 'topMiddleSeatVip'
+            ])
+          ) ||
+          (
+            isRoomOpen(existing()) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'topMiddleSeatUid', 'topMiddleSeatPublicId', 'topMiddleSeatName',
+              'topMiddleSeatPhotoUrl', 'topMiddleSeatVip', 'updatedAt'
+            ]) && (
+              ((!('topMiddleSeatUid' in existing()) || existing().topMiddleSeatUid == null) && incoming().topMiddleSeatUid == request.auth.uid) ||
+              (existing().topMiddleSeatUid == request.auth.uid && (incoming().topMiddleSeatUid == null || incoming().topMiddleSeatUid == request.auth.uid))
+            )
+          ) ||
+          (
+            isRoomOpen(existing()) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['roomLevel', 'roomXp', 'updatedAt']) &&
+            incoming().roomXp >= existing().roomXp
+          )
+        );
+      allow delete: if false;
+
+      match /seats/{seatId} {
+        allow get: if isValidId(roomId) && isValidId(seatId) && isVerifiedUser() &&
+          exists(/databases/$(database)/documents/voiceRooms/$(roomId));
+        allow list: if isVerifiedUser() && resource.data.roomId == roomId;
+        allow create: if isValidId(roomId) && isValidId(seatId) && isVerifiedUser() &&
+          exists(/databases/$(database)/documents/voiceRooms/$(roomId)) &&
+          isValidVoiceRoomSeat(incoming(), roomId, seatId) &&
+          incoming().updatedAt == request.time && (
+            isRoomController(get(/databases/$(database)/documents/voiceRooms/$(roomId)).data) ||
+            (
+              isRoomOpen(get(/databases/$(database)/documents/voiceRooms/$(roomId)).data) &&
+              (incoming().occupantUid == null || incoming().occupantUid == request.auth.uid)
+            )
+          );
+        allow update: if isValidId(roomId) && isValidId(seatId) && isVerifiedUser() &&
+          exists(/databases/$(database)/documents/voiceRooms/$(roomId)) &&
+          isValidVoiceRoomSeat(incoming(), roomId, seatId) &&
+          incoming().roomId == existing().roomId &&
+          incoming().seatId == existing().seatId &&
+          incoming().seatIndex == existing().seatIndex &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'occupantUid', 'occupantPublicId', 'occupantName', 'occupantPhotoUrl', 'vipLevel', 'familySign', 'isMuted', 'updatedAt'
+          ]) && (
+            isRoomController(get(/databases/$(database)/documents/voiceRooms/$(roomId)).data) ||
+            (
+              isRoomOpen(get(/databases/$(database)/documents/voiceRooms/$(roomId)).data) && (
+                ((!('occupantUid' in existing()) || existing().occupantUid == null) && incoming().occupantUid == request.auth.uid) ||
+                (existing().occupantUid == request.auth.uid && (incoming().occupantUid == null || incoming().occupantUid == request.auth.uid))
+              )
+            )
+          );
+        allow delete: if false;
+      }
+
+      match /userTags/{userId} {
+        allow get: if isValidId(roomId) && isValidId(userId) && isVerifiedUser() &&
+          exists(/databases/$(database)/documents/voiceRooms/$(roomId));
+        allow list: if isVerifiedUser() && resource.data.roomId == roomId;
+        allow create: if isValidId(roomId) && isValidId(userId) && isOwner(userId) &&
+          exists(/databases/$(database)/documents/voiceRooms/$(roomId)) &&
+          isValidVoiceRoomUserTag(incoming(), roomId, userId) &&
+          incoming().updatedAt == request.time;
+        allow update: if isValidId(roomId) && isValidId(userId) && isOwner(userId) &&
+          exists(/databases/$(database)/documents/voiceRooms/$(roomId)) &&
+          isValidVoiceRoomUserTag(incoming(), roomId, userId) &&
+          incoming().roomId == existing().roomId &&
+          incoming().uid == existing().uid &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['tag', 'userName', 'publicId', 'updatedAt']);
+        allow delete: if isValidId(roomId) && isValidId(userId) && isOwner(userId);
+      }
+
+      match /points/{userId} {
+        allow get: if isValidId(roomId) && isValidId(userId) && isVerifiedUser() &&
+          exists(/databases/$(database)/documents/voiceRooms/$(roomId));
+        allow list: if isVerifiedUser() && resource.data.roomId == roomId;
+        allow create: if isValidId(roomId) && isValidId(userId) &&
+          (isOwner(userId) || isAdmin()) &&
+          exists(/databases/$(database)/documents/voiceRooms/$(roomId)) &&
+          isValidVoiceRoomPoints(incoming(), roomId, userId) &&
+          incoming().updatedAt == request.time;
+        allow update: if isValidId(roomId) && isValidId(userId) &&
+          (isOwner(userId) || isAdmin()) &&
+          exists(/databases/$(database)/documents/voiceRooms/$(roomId)) &&
+          isValidVoiceRoomPoints(incoming(), roomId, userId) &&
+          incoming().roomId == existing().roomId &&
+          incoming().uid == existing().uid &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['pts', 'totalRoomPts', 'lastReason', 'userName', 'updatedAt']);
+        allow delete: if false;
+      }
+    }
+
+    match /giftTransactions/{txId} {
+      allow get: if isValidId(txId) && isVerifiedUser() &&
+        (existing().senderUid == request.auth.uid || existing().recipientUid == request.auth.uid || isAdmin());
+      allow list: if isVerifiedUser() &&
+        (resource.data.senderUid == request.auth.uid || resource.data.recipientUid == request.auth.uid || isAdmin());
+      allow create: if isValidId(txId) &&
+        isVerifiedUser() &&
+        isValidGiftTransaction(incoming(), txId) &&
+        incoming().senderUid == request.auth.uid &&
+        incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    match /appConfig/{configId} {
+      allow get: if isValidId(configId) && isVerifiedUser();
+      allow list: if isVerifiedUser() && resource.data.configId is string;
+      allow create, update: if isValidId(configId) &&
+        isAdmin() &&
+        isValidAppConfig(incoming(), configId) &&
+        incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    match /families/{familyId} {
+      allow get: if isValidId(familyId) && isVerifiedUser();
+      allow list: if isVerifiedUser() && resource.data.familyId is string;
+      allow create: if isValidId(familyId) &&
+        isVerifiedUser() &&
+        isValidFamilyDoc(incoming(), familyId) &&
+        incoming().updatedAt == request.time &&
+        (isAdmin() || incoming().leaderUid == request.auth.uid);
+      allow update: if isValidId(familyId) &&
+        isVerifiedUser() &&
+        isValidFamilyDoc(incoming(), familyId) &&
+        incoming().familyId == existing().familyId &&
+        incoming().familyCode == existing().familyCode &&
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          (
+            existing().leaderUid == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'sign', 'logoUrl', 'frameId', 'decorationId',
+              'intro', 'announcement', 'leaderUid', 'level', 'totalActivity',
+              'weeklyActivity', 'treasuryFunds', 'barrierCount', 'protectionPoints',
+              'memberCount', 'maxMembers', 'freeToJoin', 'approvalRequired', 'updatedAt'
+            ])
+          ) ||
+          (
+            exists(/databases/$(database)/documents/families/$(familyId)/members/$(request.auth.uid)) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'level', 'totalActivity', 'weeklyActivity', 'treasuryFunds',
+              'barrierCount', 'protectionPoints', 'memberCount', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if false;
+
+      match /members/{userId} {
+        allow get: if isValidId(familyId) && isValidId(userId) && isVerifiedUser() &&
+          exists(/databases/$(database)/documents/families/$(familyId));
+        allow list: if isVerifiedUser() && resource.data.familyId == familyId;
+        allow create: if isValidId(familyId) && isValidId(userId) && isVerifiedUser() &&
+          exists(/databases/$(database)/documents/families/$(familyId)) &&
+          isValidFamilyMemberDoc(incoming(), familyId, userId) &&
+          incoming().updatedAt == request.time && (
+            isAdmin() ||
+            get(/databases/$(database)/documents/families/$(familyId)).data.leaderUid == request.auth.uid ||
+            (
+              isOwner(userId) &&
+              incoming().role == 'member' &&
+              (!('weeklyGoldDonated' in incoming()) || incoming().weeklyGoldDonated == 0) &&
+              (!('lifetimeGoldDonated' in incoming()) || incoming().lifetimeGoldDonated == 0) &&
+              (!('weeklyActivityDonated' in incoming()) || incoming().weeklyActivityDonated == 0) &&
+              (!('lifetimeActivityDonated' in incoming()) || incoming().lifetimeActivityDonated == 0) &&
+              (!('gachaCards' in incoming()) || incoming().gachaCards == 0)
+            )
+          );
+        allow update: if isValidId(familyId) && isValidId(userId) && isVerifiedUser() &&
+          exists(/databases/$(database)/documents/families/$(familyId)) &&
+          isValidFamilyMemberDoc(incoming(), familyId, userId) &&
+          incoming().familyId == existing().familyId &&
+          incoming().uid == existing().uid &&
+          incoming().updatedAt == request.time && (
+            (
+              (isAdmin() || get(/databases/$(database)/documents/families/$(familyId)).data.leaderUid == request.auth.uid) &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'name', 'role', 'weeklyGoldDonated', 'lifetimeGoldDonated',
+                'weeklyActivityDonated', 'lifetimeActivityDonated', 'gachaCards', 'updatedAt'
+              ])
+            ) ||
+            (
+              isOwner(userId) &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['name', 'updatedAt'])
+            )
+          );
+        allow delete: if isValidId(familyId) && isValidId(userId) && isVerifiedUser() && (
+          isOwner(userId) ||
+          isAdmin() ||
+          get(/databases/$(database)/documents/families/$(familyId)).data.leaderUid == request.auth.uid
+        );
+      }
+
+      match /messages/{messageId} {
+        allow get: if isValidId(familyId) && isValidId(messageId) && isVerifiedUser() &&
+          exists(/databases/$(database)/documents/families/$(familyId));
+        allow list: if isVerifiedUser() && resource.data.familyId == familyId;
+        allow create: if isValidId(familyId) && isValidId(messageId) && isVerifiedUser() &&
+          exists(/databases/$(database)/documents/families/$(familyId)) &&
+          isValidFamilyMessageDoc(incoming(), familyId, messageId) &&
+          incoming().senderUid == request.auth.uid &&
+          incoming().createdAt == request.time && (
+            isAdmin() ||
+            exists(/databases/$(database)/documents/families/$(familyId)/members/$(request.auth.uid))
+          );
+        allow update, delete: if false;
+      }
+    }
+
+    match /familyNews/{newsId} {
+      allow get: if isValidId(newsId) && isVerifiedUser();
+      allow list: if isVerifiedUser() && resource.data.newsId is string;
+      allow create: if isValidId(newsId) && isVerifiedUser() &&
+        isValidFamilyNewsDoc(incoming(), newsId) &&
+        incoming().createdAt == request.time && (
+          isAdmin() ||
+          incoming().actorUid == request.auth.uid
+        );
+      allow update, delete: if false;
+    }
+
+    match /managedChests/{chestId} {
+      allow get: if isValidId(chestId) && isVerifiedUser();
+      allow list: if isVerifiedUser() && resource.data.chestId is string;
+      allow create, update: if isValidId(chestId) &&
+        isAdmin() &&
+        isValidManagedChestDoc(incoming(), chestId) &&
+        incoming().updatedAt == request.time;
+      allow delete: if isValidId(chestId) && isAdmin();
+    }
+
+    function isValidRelationshipChestProgressDoc(data, pairKey) {
+      return data.keys().hasAll([
+          'pairKey', 'userAUid', 'userBUid', 'cumulativeCharm',
+          'unlockedTiers', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'pairKey', 'userAUid', 'userBUid', 'cumulativeCharm',
+          'activeTagLabel', 'unlockedTiers', 'roomId', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidCompositeId(pairKey) &&
+        data.pairKey is string && data.pairKey == pairKey &&
+        isValidId(data.userAUid) &&
+        isValidId(data.userBUid) &&
+        data.userAUid != data.userBUid &&
+        data.cumulativeCharm is int &&
+        data.cumulativeCharm >= 0 &&
+        data.cumulativeCharm <= 1000000000 &&
+        (!('activeTagLabel' in data) || (data.activeTagLabel is string && data.activeTagLabel.size() <= 48)) &&
+        data.unlockedTiers is list &&
+        data.unlockedTiers.size() <= 5 &&
+        (!('roomId' in data) || (data.roomId is string && data.roomId.size() <= 96)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidRelationshipChestClaimDoc(data, claimId) {
+      return data.keys().hasAll([
+          'claimId', 'pairKey', 'claimerUid', 'partnerUid', 'tierKey',
+          'tierName', 'requiredCharm', 'cumulativeCharmAtClaim', 'claimedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'claimId', 'pairKey', 'claimerUid', 'partnerUid', 'tierKey',
+          'tierName', 'requiredCharm', 'cumulativeCharmAtClaim',
+          'rewardsSummary', 'roomId', 'claimedAt'
+        ]) &&
+        isValidCompositeId(claimId) &&
+        data.claimId is string && data.claimId == claimId &&
+        isValidCompositeId(data.pairKey) &&
+        isValidId(data.claimerUid) &&
+        isValidId(data.partnerUid) &&
+        data.claimerUid != data.partnerUid &&
+        data.tierKey in ['normal', 'advance', 'rare', 'epic', 'legendary'] &&
+        data.tierName is string && data.tierName.size() >= 1 && data.tierName.size() <= 64 &&
+        data.requiredCharm is int && data.requiredCharm >= 0 && data.requiredCharm <= 1000000000 &&
+        data.cumulativeCharmAtClaim is int && data.cumulativeCharmAtClaim >= 0 && data.cumulativeCharmAtClaim <= 1000000000 &&
+        (!('rewardsSummary' in data) || (data.rewardsSummary is string && data.rewardsSummary.size() <= 320)) &&
+        (!('roomId' in data) || (data.roomId is string && data.roomId.size() <= 96)) &&
+        data.claimedAt is timestamp;
+    }
+
+    match /managedGachas/{gachaId} {
+      allow get: if isValidId(gachaId) && isVerifiedUser();
+      allow list: if isVerifiedUser() && resource.data.gachaId is string;
+      allow create, update: if isValidId(gachaId) &&
+        isAdmin() &&
+        isValidManagedGachaDoc(incoming(), gachaId) &&
+        incoming().updatedAt == request.time;
+      allow delete: if isValidId(gachaId) && isAdmin();
+    }
+
+    match /relationshipChestProgress/{pairKey} {
+      allow get: if isValidCompositeId(pairKey) && isVerifiedUser() && (
+        isAdmin() ||
+        (resource == null && (
+          pairKey.matches('^' + request.auth.uid + '__[a-zA-Z0-9_\\-]+$') ||
+          pairKey.matches('^[a-zA-Z0-9_\\-]+__' + request.auth.uid + '$')
+        )) ||
+        (resource != null && (
+          request.auth.uid == resource.data.userAUid ||
+          request.auth.uid == resource.data.userBUid
+        ))
+      );
+      allow list: if isVerifiedUser() && (
+        isAdmin() ||
+        resource.data.userAUid == request.auth.uid ||
+        resource.data.userBUid == request.auth.uid
+      );
+      allow create: if isValidCompositeId(pairKey) && isVerifiedUser() &&
+        isValidRelationshipChestProgressDoc(incoming(), pairKey) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          request.auth.uid == incoming().userAUid ||
+          request.auth.uid == incoming().userBUid
+        );
+      allow update: if isValidCompositeId(pairKey) && isVerifiedUser() &&
+        isValidRelationshipChestProgressDoc(incoming(), pairKey) &&
+        incoming().pairKey == existing().pairKey &&
+        incoming().userAUid == existing().userAUid &&
+        incoming().userBUid == existing().userBUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().cumulativeCharm >= existing().cumulativeCharm && (
+          isAdmin() ||
+          request.auth.uid == existing().userAUid ||
+          request.auth.uid == existing().userBUid
+        );
+      allow delete: if isValidCompositeId(pairKey) && isAdmin();
+    }
+
+    match /relationshipChestClaims/{claimId} {
+      allow get: if isValidCompositeId(claimId) && isVerifiedUser() && (
+        isAdmin() ||
+        (resource == null && claimId.matches('^[a-zA-Z0-9_\\-]+_' + request.auth.uid + '$')) ||
+        (resource != null && (
+          request.auth.uid == resource.data.claimerUid ||
+          request.auth.uid == resource.data.partnerUid
+        ))
+      );
+      allow list: if isVerifiedUser() && (
+        isAdmin() ||
+        resource.data.claimerUid == request.auth.uid ||
+        resource.data.partnerUid == request.auth.uid
+      );
+      allow create: if isValidCompositeId(claimId) && isVerifiedUser() &&
+        isValidRelationshipChestClaimDoc(incoming(), claimId) &&
+        incoming().claimerUid == request.auth.uid &&
+        incoming().claimId == incoming().pairKey + '_' + incoming().tierKey + '_' + request.auth.uid &&
+        incoming().claimedAt == request.time;
+      allow update: if false;
+      allow delete: if isValidCompositeId(claimId) && isAdmin();
+    }
+
+    function isValidRoomChestClaimDoc(data, claimId) {
+      return data.keys().hasAll([
+          'claimId', 'claimerUid', 'slotIndex', 'slotName', 'cycleKey', 'claimedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'claimId', 'claimerUid', 'slotIndex', 'slotName', 'cycleKey',
+          'rewardsSummary', 'roomId', 'claimedAt'
+        ]) &&
+        isValidCompositeId(claimId) &&
+        data.claimId is string && data.claimId == claimId &&
+        isValidId(data.claimerUid) &&
+        data.slotIndex is int && data.slotIndex >= 1 && data.slotIndex <= 8 &&
+        data.slotName is string && data.slotName.size() >= 1 && data.slotName.size() <= 80 &&
+        data.cycleKey is string && data.cycleKey.size() >= 1 && data.cycleKey.size() <= 64 &&
+        data.cycleKey.matches('^[a-zA-Z0-9_\\-]+$') &&
+        (!('rewardsSummary' in data) || (data.rewardsSummary is string && data.rewardsSummary.size() <= 320)) &&
+        (!('roomId' in data) || (data.roomId is string && data.roomId.size() <= 96)) &&
+        data.claimedAt is timestamp;
+    }
+
+    match /roomChestClaims/{claimId} {
+      allow get: if isValidCompositeId(claimId) && isVerifiedUser() && (
+        isAdmin() ||
+        (resource == null && claimId.matches('^' + request.auth.uid + '_slot[1-8]_[a-zA-Z0-9_\\-]+$')) ||
+        (resource != null && resource.data.claimerUid == request.auth.uid)
+      );
+      allow list: if isVerifiedUser() && (
+        isAdmin() ||
+        resource.data.claimerUid == request.auth.uid
+      );
+      allow create: if isValidCompositeId(claimId) && isVerifiedUser() &&
+        isValidRoomChestClaimDoc(incoming(), claimId) &&
+        incoming().claimerUid == request.auth.uid &&
+        claimId.matches('^' + request.auth.uid + '_slot[1-8]_[a-zA-Z0-9_\\-]+$') &&
+        incoming().claimedAt == request.time;
+      allow update: if false;
+      allow delete: if isValidCompositeId(claimId) && isAdmin();
     }
   }
 }

@@ -14,17 +14,17 @@ service firebase.storage {
       return name is string && name.size() >= 1 && name.size() <= 128 && name.matches('^[a-zA-Z0-9._\\-]+$');
     }
 
-    // User-uploaded avatars, covers, room wallpapers, chat photos & payment proofs (max 5 MB)
+    // User-uploaded avatars, covers, room wallpapers, chat photos, music & gift videos (images <= 5 MB, videos <= 10 MB, audio <= 15 MB)
     match /uploads/{userId}/{assetId} {
       allow read: if isVerifiedUser() && isValidMediaId(assetId);
       allow write: if isVerifiedUser()
         && request.auth.uid == userId
         && isValidMediaId(assetId)
         && request.resource != null
-        && request.resource.size <= 5 * 1024 * 1024
         && (
-          request.resource.contentType.matches('image/(png|jpeg|webp|gif)') ||
-          request.resource.contentType.matches('video/(mp4|webm)')
+          (request.resource.contentType.matches('image/(png|jpeg|webp|gif)') && request.resource.size <= 5 * 1024 * 1024) ||
+          (request.resource.contentType.matches('video/(mp4|webm)') && request.resource.size <= 10 * 1024 * 1024) ||
+          (request.resource.contentType.matches('audio/(mpeg|mp3|mp4|aac|wav|ogg|webm|x-m4a)') && request.resource.size <= 15 * 1024 * 1024)
         );
     }
   }

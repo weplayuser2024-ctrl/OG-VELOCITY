@@ -1,4 +1,5 @@
 import React, { useEffect, useRef } from 'react';
+import { getGraphicsProfile } from '../utils/graphicsQuality';
 
 interface AmbientCanvasProps {
   ambiance: 'saffron' | 'emerald' | 'indigo' | 'crimson';
@@ -53,13 +54,14 @@ export const AmbientCanvas: React.FC<AmbientCanvasProps> = ({ ambiance, energy =
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    const prefersReduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const gfx = getGraphicsProfile();
+    const prefersReduced = gfx.reducedMotion;
     let animationId = 0;
     let width = window.innerWidth;
     let height = window.innerHeight;
 
     const resize = () => {
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const dpr = Math.min(window.devicePixelRatio || 1, gfx.maxDpr);
       width = window.innerWidth;
       height = window.innerHeight;
       canvas.width = Math.floor(width * dpr);
@@ -72,8 +74,8 @@ export const AmbientCanvas: React.FC<AmbientCanvasProps> = ({ ambiance, energy =
     resize();
     window.addEventListener('resize', resize);
 
-    // Calm, smooth low-distraction floating ambient orbs (zero concentric K8 rings or mesh lines)
-    const orbs: SoftOrb[] = Array.from({ length: 14 }, (_, idx) => ({
+    // Calm, smooth low-distraction floating ambient orbs (adapted per device graphics tier)
+    const orbs: SoftOrb[] = Array.from({ length: gfx.ambientOrbCount }, (_, idx) => ({
       x: Math.random() * width,
       y: Math.random() * height,
       vx: (Math.random() - 0.5) * 0.18,
@@ -85,28 +87,33 @@ export const AmbientCanvas: React.FC<AmbientCanvasProps> = ({ ambiance, energy =
     }));
 
     let time = 0;
-    const render = () => {
-      time += 0.008;
+    let lastRenderAt = 0;
+    const frameIntervalMs = Math.max(33, gfx.frameIntervalMs);
+    const render = (now = 0) => {
+      if (typeof document !== 'undefined' && document.hidden) {
+        if (!prefersReduced) {
+          animationId = requestAnimationFrame(render);
+        }
+        return;
+      }
+      if (lastRenderAt > 0 && now - lastRenderAt < frameIntervalMs) {
+        if (!prefersReduced) {
+          animationId = requestAnimationFrame(render);
+        }
+        return;
+      }
+      lastRenderAt = now;
+      time += 0.013;
       const palette = PALETTES[ambiance];
       const [pr, pg, pb] = palette.primary;
       const [sr, sg, sb] = palette.secondary;
-      const isLightMode =
-        typeof document !== 'undefined' &&
-        document.documentElement.classList.contains('ogv-theme-light');
-
       ctx.clearRect(0, 0, width, height);
 
-      // Clean smooth base wash matching active Light/Dark theme
+      // Dark-mode smooth ambient wash
       const baseGrad = ctx.createLinearGradient(0, 0, width * 0.4, height);
-      if (isLightMode) {
-        baseGrad.addColorStop(0, '#EEF2FF');
-        baseGrad.addColorStop(0.5, '#F5F7FF');
-        baseGrad.addColorStop(1, '#EDE9FE');
-      } else {
-        baseGrad.addColorStop(0, '#130E24');
-        baseGrad.addColorStop(0.5, '#0B0E1D');
-        baseGrad.addColorStop(1, '#070912');
-      }
+      baseGrad.addColorStop(0, '#130E24');
+      baseGrad.addColorStop(0.5, '#0B0E1D');
+      baseGrad.addColorStop(1, '#070912');
       ctx.fillStyle = baseGrad;
       ctx.fillRect(0, 0, width, height);
 
@@ -114,10 +121,7 @@ export const AmbientCanvas: React.FC<AmbientCanvasProps> = ({ ambiance, energy =
       const cx = width * (0.48 + Math.sin(time * 0.45) * 0.08);
       const cy = height * (0.24 + Math.cos(time * 0.35) * 0.05);
       const halo = ctx.createRadialGradient(cx, cy, 10, cx, cy, Math.max(width, height) * 0.65);
-      halo.addColorStop(
-        0,
-        isLightMode ? `rgba(${pr}, ${pg}, ${pb}, 0.09)` : palette.glow
-      );
+      halo.addColorStop(0, palette.glow);
       halo.addColorStop(1, 'rgba(0, 0, 0, 0)');
       ctx.fillStyle = halo;
       ctx.fillRect(0, 0, width, height);
@@ -138,7 +142,7 @@ export const AmbientCanvas: React.FC<AmbientCanvasProps> = ({ ambiance, energy =
 
         const [r, g, b] = orb.useSecondary ? [sr, sg, sb] : [pr, pg, pb];
         const pulse = 0.8 + 0.2 * Math.sin(time + orb.phase);
-        const alpha = (isLightMode ? orb.alpha * 0.75 : orb.alpha) * pulse;
+        const alpha = orb.alpha * pulse;
         const grad = ctx.createRadialGradient(orb.x, orb.y, 0, orb.x, orb.y, orb.radius);
         grad.addColorStop(0, `rgba(${r}, ${g}, ${b}, ${alpha.toFixed(4)})`);
         grad.addColorStop(1, `rgba(${r}, ${g}, ${b}, 0)`);
@@ -153,7 +157,7 @@ export const AmbientCanvas: React.FC<AmbientCanvasProps> = ({ ambiance, energy =
       }
     };
 
-    render();
+    render(performance.now());
 
     return () => {
       cancelAnimationFrame(animationId);

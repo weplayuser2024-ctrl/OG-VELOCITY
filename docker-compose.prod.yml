@@ -1,0 +1,233 @@
+# ==============================================================================
+# OG VELOCITY Production VPS Stack
+# Target Hardware: 8 vCPU · 24–32 GB RAM · 200 GB NVMe SSD · 1 Gbps · Ubuntu 24.04 LTS
+# Region: India (Mumbai/Bangalore) or Singapore
+# Capacity Profile: Up to 1,500 concurrent users (15+ users/room, up to 15 speakers/room)
+#
+# Usage:
+#   docker compose -f docker-compose.prod.yml up -d --build
+#   # Optional local S3 (MinIO) if not using Cloudflare R2 / AWS S3:
+#   docker compose -f docker-compose.prod.yml --profile selfhosted-s3 up -d --build
+#   # Optional external Coturn (only if disabling LiveKit built-in TURN in deploy/livekit.yaml):
+#   docker compose -f docker-compose.prod.yml --profile external-coturn up -d --build
+# ==============================================================================
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "25m"
+    max-file: "5"
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: ogv-postgres
+    restart: unless-stopped
+    logging: *default-logging
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-ogv_app}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-ogv_prod}
+      PGDATA: /var/lib/postgresql/data/pgdata
+    command: ["postgres", "-c", "config_file=/etc/postgresql/postgresql.conf"]
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./deploy/postgres/postgresql.conf:/etc/postgresql/postgresql.conf:ro
+    ports:
+      - "127.0.0.1:5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-ogv_app} -d ${POSTGRES_DB:-ogv_prod}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    deploy:
+      resources:
+        limits:
+          memory: 8G
+    networks:
+      - ogv_net
+
+  redis:
+    image: redis:7-alpine
+    container_name: ogv-redis
+    restart: unless-stopped
+    logging: *default-logging
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}
+    command:
+      - /bin/sh
+      - -c
+      - exec redis-server /usr/local/etc/redis/redis.conf --requirepass "$$REDIS_PASSWORD"
+    volumes:
+      - redis_data:/data
+      - ./deploy/redis.conf:/usr/local/etc/redis/redis.conf:ro
+    ports:
+      - "127.0.0.1:6379:6379"
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$REDIS_PASSWORD\" redis-cli ping | grep -q PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    deploy:
+      resources:
+        limits:
+          memory: 3G
+    networks:
+      - ogv_net
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: ogv-app
+    restart: unless-stopped
+    logging: *default-logging
+    env_file:
+      - .env
+    environment:
+      NODE_ENV: production
+      PORT: "3000"
+      DATABASE_URL: postgresql://${POSTGRES_USER:-ogv_app}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-ogv_prod}
+      REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379/0
+      LIVEKIT_INTERNAL_URL: ${LIVEKIT_INTERNAL_URL:-http://host.docker.internal:7880}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:3000:3000"
+    healthcheck:
+      test: ["CMD-SHELL", "node -e \"fetch('http://127.0.0.1:3000/api/health').then((r)=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))\""]
+      interval: 20s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
+    deploy:
+      resources:
+        limits:
+          memory: 4G
+    networks:
+      - ogv_net
+
+  # Self-hosted LiveKit SFU + Built-in TURN/TLS (uses host networking for optimal UDP 50000-60000 media & TURN 3478/5349)
+  livekit:
+    image: livekit/livekit-server:v1.8
+    container_name: ogv-livekit
+    restart: unless-stopped
+    logging: *default-logging
+    network_mode: host
+    command: --config /etc/livekit.yaml
+    volumes:
+      - ./deploy/livekit.yaml:/etc/livekit.yaml:ro
+      - /etc/letsencrypt:/etc/letsencrypt:ro
+    depends_on:
+      redis:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          memory: 6G
+
+  # Optional external Coturn TURN/STUN relay (only enable if turn.enabled=false in deploy/livekit.yaml)
+  coturn:
+    profiles: ["external-coturn"]
+    image: coturn/coturn:4.6-alpine
+    container_name: ogv-coturn
+    restart: unless-stopped
+    logging: *default-logging
+    network_mode: host
+    command: ["-c", "/etc/coturn/turnserver.conf"]
+    volumes:
+      - ./deploy/coturn.conf:/etc/coturn/turnserver.conf:ro
+      - /etc/letsencrypt:/etc/letsencrypt:ro
+    deploy:
+      resources:
+        limits:
+          memory: 1536M
+
+  # Optional self-hosted S3-compatible object storage (enable with: --profile selfhosted-s3)
+  minio:
+    profiles: ["selfhosted-s3"]
+    image: minio/minio:RELEASE.2025-02-28T09-55-16Z
+    container_name: ogv-minio
+    restart: unless-stopped
+    logging: *default-logging
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-ogv_minio}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?Set MINIO_ROOT_PASSWORD in .env}
+    volumes:
+      - minio_data:/data
+    ports:
+      - "127.0.0.1:9000:9000"
+      - "127.0.0.1:9001:9001"
+    deploy:
+      resources:
+        limits:
+          memory: 1G
+    networks:
+      - ogv_net
+
+  # Nginx TLS reverse proxy (HTTP -> HTTPS redirect, WebSocket /ws, LiveKit WSS, immutable /api/media cache)
+  nginx:
+    image: nginx:1.27-alpine
+    container_name: ogv-nginx
+    restart: unless-stopped
+    logging: *default-logging
+    network_mode: host
+    volumes:
+      - ./deploy/nginx/zayro.conf:/etc/nginx/conf.d/default.conf:ro
+      - /etc/letsencrypt:/etc/letsencrypt:ro
+      - /var/www/certbot:/var/www/certbot:ro
+    depends_on:
+      app:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+
+  # Automated daily compressed PostgreSQL backups with 14-day retention
+  postgres-backup:
+    image: postgres:16-alpine
+    container_name: ogv-pg-backup
+    restart: unless-stopped
+    logging: *default-logging
+    environment:
+      PGHOST: postgres
+      PGPORT: "5432"
+      PGUSER: ${POSTGRES_USER:-ogv_app}
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      PGDATABASE: ${POSTGRES_DB:-ogv_prod}
+      BACKUP_RETENTION_DAYS: ${BACKUP_RETENTION_DAYS:-14}
+    volumes:
+      - ./backups/postgres:/backups
+      - ./deploy/scripts/backup-postgres.sh:/usr/local/bin/backup-postgres.sh:ro
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        echo "0 3 * * * /bin/sh /usr/local/bin/backup-postgres.sh >> /var/log/pg-backup.log 2>&1" | crontab -
+        /bin/sh /usr/local/bin/backup-postgres.sh || true
+        crond -f -l 2
+    depends_on:
+      postgres:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+    networks:
+      - ogv_net
+
+volumes:
+  postgres_data:
+  redis_data:
+  minio_data:
+
+networks:
+  ogv_net:
+    driver: bridge

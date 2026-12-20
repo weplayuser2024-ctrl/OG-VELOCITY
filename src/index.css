@@ -6,47 +6,105 @@
     --font-display: 'Outfit', system-ui, sans-serif;
     --font-sans: 'Manrope', system-ui, -apple-system, sans-serif;
     --font-mono: 'IBM Plex Mono', ui-monospace, monospace;
-    --ogv-bg: #0a0c1a;
-    --ogv-surface: #131730;
+    --ogv-bg: #0b0e1d;
+    --ogv-surface: #131830;
     --ogv-surface-alt: #1b2042;
     --ogv-border: rgba(167, 139, 250, 0.22);
     --ogv-text: #f3f5ff;
     --ogv-muted: #9ca3c9;
     --ogv-accent: #8b5cf6;
+    --ogv-secondary: #6366f1;
+    --ogv-btn: #7c3aed;
+    --ogv-navbar: #11152c;
     color-scheme: dark;
   }
 
   html {
+    width: 100%;
+    max-width: 100%;
+    overflow-x: clip;
     font-family: var(--font-sans);
     background-color: var(--ogv-bg);
     color: var(--ogv-text);
     scroll-behavior: smooth;
+    touch-action: manipulation;
+    -webkit-text-size-adjust: 100%;
+    -webkit-tap-highlight-color: transparent;
   }
 
   body {
     margin: 0;
-    min-height: 100vh;
+    width: 100%;
+    max-width: 100%;
+    min-height: 100dvh;
     background-color: var(--ogv-bg);
     color: var(--ogv-text);
-    overflow-x: hidden;
+    overflow-x: clip;
+    overscroll-behavior-y: contain;
   }
 
-  html.ogv-theme-light {
-    --ogv-bg: #f4f6ff;
-    --ogv-surface: #ffffff;
-    --ogv-surface-alt: #eef1ff;
-    --ogv-border: rgba(99, 102, 241, 0.18);
-    --ogv-text: #14172d;
-    --ogv-muted: #52597a;
-    --ogv-accent: #6d28d9;
-    color-scheme: light;
-    background-color: #f4f6ff;
-    color: #14172d;
+  #root {
+    width: 100%;
+    max-width: 100%;
+    min-height: 100dvh;
+    overflow-x: clip;
   }
 
-  html.ogv-theme-light body {
-    background-color: #f4f6ff;
-    color: #14172d;
+  html.dark {
+    --ogv-bg: #0b0e1d;
+    --ogv-surface: #131830;
+    --ogv-surface-alt: #1b2042;
+    --ogv-border: rgba(167, 139, 250, 0.22);
+    --ogv-text: #f3f5ff;
+    --ogv-muted: #9ca3c9;
+    --ogv-accent: #8b5cf6;
+    --ogv-secondary: #6366f1;
+    --ogv-btn: #7c3aed;
+    --ogv-navbar: #11152c;
+    color-scheme: dark;
+    background-color: var(--ogv-bg);
+    color: var(--ogv-text);
+  }
+
+  html.dark body {
+    background-color: var(--ogv-bg);
+    color: var(--ogv-text);
+  }
+
+  /* Ensure dark-theme inputs, textareas, selects, and browser autofill stay readable */
+  html.dark input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+  html.dark textarea,
+  html.dark select,
+  .ogv-dark-input {
+    caret-color: #fbbf24;
+  }
+
+  html.dark input:-webkit-autofill,
+  html.dark input:-webkit-autofill:hover,
+  html.dark input:-webkit-autofill:focus,
+  html.dark textarea:-webkit-autofill,
+  html.dark select:-webkit-autofill,
+  .ogv-dark-input:-webkit-autofill,
+  .ogv-dark-input:-webkit-autofill:hover,
+  .ogv-dark-input:-webkit-autofill:focus {
+    -webkit-text-fill-color: #f8fafc !important;
+    caret-color: #fbbf24 !important;
+    box-shadow: 0 0 0 1000px #0b1222 inset !important;
+    -webkit-box-shadow: 0 0 0 1000px #0b1222 inset !important;
+    transition: background-color 9999s ease-in-out 0s;
+  }
+
+  .ogv-dark-input::selection {
+    background-color: rgba(139, 92, 246, 0.45);
+    color: #ffffff;
+  }
+
+  .safe-pt {
+    padding-top: env(safe-area-inset-top, 0px);
+  }
+
+  .safe-pb {
+    padding-bottom: env(safe-area-inset-bottom, 0px);
   }
 }
 
@@ -56,10 +114,6 @@
 
 .font-mono-tabular {
   font-family: var(--font-mono);
-  font-variant-numeric: tabular-nums;
-}
-
-.tabular-nums {
   font-variant-numeric: tabular-nums;
 }
 
@@ -95,49 +149,8 @@
   0%, 100% {
     transform: translateY(0) scale(1);
   }
-  45% {
-    transform: translateY(-6px) scale(1.08);
-  }
-  70% {
-    transform: translateY(1px) scale(0.97);
-  }
-}
-
-@keyframes zayroEmoteSway {
-  0%, 100% {
-    transform: rotate(-7deg) scale(1);
-  }
   50% {
-    transform: rotate(7deg) scale(1.07);
-  }
-}
-
-@keyframes zayroEmoteShake {
-  0%, 100% {
-    transform: translateX(0) rotate(0deg);
-  }
-  20% {
-    transform: translateX(-3px) rotate(-5deg);
-  }
-  40% {
-    transform: translateX(3px) rotate(5deg);
-  }
-  60% {
-    transform: translateX(-3px) rotate(-4deg);
-  }
-  80% {
-    transform: translateX(3px) rotate(4deg);
-  }
-}
-
-@keyframes zayroEmotePulse {
-  0%, 100% {
-    transform: scale(0.96);
-    filter: drop-shadow(0 0 4px rgba(244, 114, 182, 0.45));
-  }
-  50% {
-    transform: scale(1.1);
-    filter: drop-shadow(0 0 12px rgba(244, 114, 182, 0.9));
+    transform: translateY(-2px) scale(1.04);
   }
 }
 
@@ -173,18 +186,6 @@
   animation: zayroEmoteBounce 1.15s ease-in-out infinite;
 }
 
-.animate-emote-sway {
-  animation: zayroEmoteSway 1.35s ease-in-out infinite;
-}
-
-.animate-emote-shake {
-  animation: zayroEmoteShake 0.85s ease-in-out infinite;
-}
-
-.animate-emote-pulse {
-  animation: zayroEmotePulse 1.2s ease-in-out infinite;
-}
-
 .animate-entry-ribbon {
   animation: zayroEntrySlide 3s cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
@@ -204,22 +205,222 @@
 
 @keyframes vipBadgeGlow {
   0%, 100% {
-    transform: scale(1);
-    filter: brightness(1) saturate(1.08);
+    filter: brightness(1) saturate(1.06);
   }
   50% {
-    transform: scale(1.04);
-    filter: brightness(1.16) saturate(1.25);
+    filter: brightness(1.12) saturate(1.18);
   }
-}
-
-.vip-name-shine {
-  background-size: 220% auto;
-  animation: vipTextShimmer 2s linear infinite;
 }
 
 .vip-badge-shine {
-  animation: vipBadgeGlow 2s ease-in-out infinite;
+  animation: vipBadgeGlow 2.4s ease-in-out infinite;
+  transform: none;
 }
 
+@keyframes ogvVoiceRipple {
+  0% {
+    transform: scale(0.98);
+    opacity: 0.72;
+  }
+  70% {
+    transform: scale(1.14);
+    opacity: 0.24;
+  }
+  100% {
+    transform: scale(1.2);
+    opacity: 0;
+  }
+}
 
+.voice-speaking-ring {
+  position: absolute;
+  inset: -1.5px;
+  border-radius: 9999px;
+  border: 1.5px solid rgba(196, 181, 253, 0.85);
+  box-shadow: 0 0 6px rgba(167, 139, 250, 0.42);
+  pointer-events: none;
+  will-change: transform, opacity;
+  animation: ogvVoiceRipple 1.5s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+.voice-speaking-ring-2 {
+  position: absolute;
+  inset: -1.5px;
+  border-radius: 9999px;
+  border: 1.5px solid rgba(167, 139, 250, 0.65);
+  pointer-events: none;
+  will-change: transform, opacity;
+  animation: ogvVoiceRipple 1.5s cubic-bezier(0.22, 1, 0.36, 1) infinite 0.55s;
+}
+
+@keyframes officialBadgeInternalSheen {
+  0% {
+    transform: translateX(-160%) skewX(-22deg);
+    opacity: 0;
+  }
+  15% {
+    opacity: 0.9;
+  }
+  55% {
+    transform: translateX(340%) skewX(-22deg);
+    opacity: 0.9;
+  }
+  65%, 100% {
+    transform: translateX(340%) skewX(-22deg);
+    opacity: 0;
+  }
+}
+
+.official-badge-sheen {
+  will-change: transform, opacity;
+  animation: officialBadgeInternalSheen 3.2s cubic-bezier(0.25, 0.46, 0.45, 0.94) infinite;
+}
+
+.vip-fx-gold-shimmer {
+  background: linear-gradient(90deg, #FDE047, #F59E0B, #FEF9C3, #F59E0B, #FDE047);
+  background-size: 220% auto;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent !important;
+  animation: vipTextShimmer 2.1s linear infinite;
+}
+
+.vip-fx-cyan-pulse {
+  background: linear-gradient(90deg, #67E8F9, #38BDF8, #E0F2FE, #22D3EE, #67E8F9);
+  background-size: 220% auto;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent !important;
+  animation: vipTextShimmer 2s linear infinite;
+}
+
+.vip-fx-royal-prism {
+  background: linear-gradient(90deg, #FDE047, #F472B6, #C084FC, #38BDF8, #FDE047);
+  background-size: 240% auto;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent !important;
+  animation: vipTextShimmer 2.4s linear infinite;
+}
+
+.vip-fx-crimson-aura {
+  background: linear-gradient(90deg, #FDA4AF, #F43F5E, #FDE047, #FB7185, #FDA4AF);
+  background-size: 220% auto;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent !important;
+  animation: vipTextShimmer 2.1s linear infinite;
+}
+
+@keyframes ogvProfileReveal {
+  0% {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.ogv-profile-reveal {
+  animation: ogvProfileReveal 0.34s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes slideUp {
+  0% {
+    opacity: 0;
+    transform: translateY(18px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes slideDownEntrance {
+  0% {
+    opacity: 0;
+    transform: translateY(-28px) scale(0.94);
+  }
+  65% {
+    opacity: 1;
+    transform: translateY(3px) scale(1.015);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes chestShake {
+  0%, 100% {
+    transform: translateX(0) rotate(0deg) scale(1);
+  }
+  20% {
+    transform: translateX(-4px) rotate(-5deg) scale(1.04);
+  }
+  40% {
+    transform: translateX(4px) rotate(5deg) scale(1.07);
+  }
+  60% {
+    transform: translateX(-4px) rotate(-4deg) scale(1.09);
+  }
+  80% {
+    transform: translateX(3px) rotate(4deg) scale(1.11);
+  }
+}
+
+/* Subtle clean shine sweep for Titles (no excessive neon or glow) */
+.og-title-shine::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(110deg, transparent 25%, rgba(255, 255, 255, 0.36) 48%, transparent 72%);
+  transform: translateX(-140%);
+  animation: officialBadgeInternalSheen 3.6s ease-in-out infinite;
+}
+
+@keyframes ogBannerMarquee {
+  0% {
+    transform: translateX(0%);
+  }
+  100% {
+    transform: translateX(-50%);
+  }
+}
+
+.og-banner-marquee {
+  display: inline-flex;
+  white-space: nowrap;
+  will-change: transform;
+  animation: ogBannerMarquee var(--marquee-duration, 12s) linear infinite;
+}
+
+@keyframes ogPacketFall {
+  0% {
+    transform: translate3d(0, -90px, 0) rotate(-10deg);
+    opacity: 0;
+  }
+  8% {
+    opacity: 1;
+  }
+  88% {
+    opacity: 1;
+  }
+  100% {
+    transform: translate3d(0, 108vh, 0) rotate(14deg);
+    opacity: 0;
+  }
+}
+
+.og-packet-fall {
+  will-change: transform, opacity;
+  animation-name: ogPacketFall;
+  animation-duration: var(--fall-duration, 3.4s);
+  animation-timing-function: linear;
+  animation-delay: var(--fall-delay, 0s);
+  animation-iteration-count: infinite;
+  animation-fill-mode: backwards;
+}

@@ -1,5 +1,11 @@
-import React from 'react';
-import { getCustomShopItemImage } from '../data/zayroData';
+import React, { useEffect, useState } from 'react';
+import {
+  NEWBIE_WELCOME_FRAME_ID,
+  OFFICIAL_ADMIN_FRAME_ID,
+  OFFICIAL_ADMIN_FRAME_URL,
+  getCustomShopItemImage,
+  isOfficialAppAdminRole,
+} from '../data/zayroData';
 import type { AvatarConfig } from '../types';
 import { SeatFrameSpriteArt } from './SpriteArtwork';
 
@@ -14,7 +20,7 @@ interface AvatarArtProps {
   frameImageUrl?: string;
 }
 
-export const resolveSeatFrameNumber = (
+const resolveSeatFrameNumber = (
   frameId?: string,
   explicit?: number
 ): number | undefined => {
@@ -38,6 +44,30 @@ export const resolveSeatFrameNumber = (
   return undefined;
 };
 
+// Measured circular hole geometry for seat_frame_1..20 cutouts so the frame rim wraps concentrically around the avatar
+const SEAT_FRAME_FIT_META: Record<number, { scale: number; cxPct: number; cyPct: number }> = {
+  1: { scale: 1.81, cxPct: 0.51, cyPct: 0.634 },
+  2: { scale: 1.56, cxPct: 0.492, cyPct: 0.59 },
+  3: { scale: 1.63, cxPct: 0.482, cyPct: 0.58 },
+  4: { scale: 1.8, cxPct: 0.493, cyPct: 0.627 },
+  5: { scale: 1.56, cxPct: 0.476, cyPct: 0.665 },
+  6: { scale: 1.59, cxPct: 0.495, cyPct: 0.546 },
+  7: { scale: 1.66, cxPct: 0.495, cyPct: 0.605 },
+  8: { scale: 1.59, cxPct: 0.471, cyPct: 0.603 },
+  9: { scale: 1.88, cxPct: 0.505, cyPct: 0.596 },
+  10: { scale: 1.67, cxPct: 0.5, cyPct: 0.648 },
+  11: { scale: 1.78, cxPct: 0.505, cyPct: 0.608 },
+  12: { scale: 1.92, cxPct: 0.502, cyPct: 0.551 },
+  13: { scale: 1.75, cxPct: 0.492, cyPct: 0.614 },
+  14: { scale: 1.63, cxPct: 0.523, cyPct: 0.583 },
+  15: { scale: 1.6, cxPct: 0.487, cyPct: 0.623 },
+  16: { scale: 1.71, cxPct: 0.5, cyPct: 0.429 },
+  17: { scale: 1.57, cxPct: 0.505, cyPct: 0.616 },
+  18: { scale: 1.74, cxPct: 0.5, cyPct: 0.64 },
+  19: { scale: 1.58, cxPct: 0.503, cyPct: 0.548 },
+  20: { scale: 1.85, cxPct: 0.492, cyPct: 0.632 },
+};
+
 export const AvatarArt: React.FC<AvatarArtProps> = ({
   avatar,
   size = 76,
@@ -47,6 +77,11 @@ export const AvatarArt: React.FC<AvatarArtProps> = ({
   frameImageUrl,
 }) => {
   const uid = avatar.id.replace(/[^a-zA-Z0-9_-]/g, '');
+  const [photoFailed, setPhotoFailed] = useState(false);
+
+  useEffect(() => {
+    setPhotoFailed(false);
+  }, [avatar.photoUrl]);
 
   const frameRingStyle = (): React.CSSProperties | undefined => {
     if (!frameId) return undefined;
@@ -96,25 +131,49 @@ export const AvatarArt: React.FC<AvatarArtProps> = ({
               ? '🏛️'
               : null;
 
-  const effectiveFrameId = frameId ?? avatar.equippedFrameId ?? undefined;
-  const resolvedCustomImageUrl = frameImageUrl ?? getCustomShopItemImage(effectiveFrameId);
-  const resolvedSeatFrame = resolveSeatFrameNumber(
-    effectiveFrameId,
-    seatFrameNumber ?? avatar.seatFrameNumber
-  );
+  const rawFrameId = frameId ?? avatar.equippedFrameId ?? undefined;
+  const allowExclusiveFrame =
+    rawFrameId !== OFFICIAL_ADMIN_FRAME_ID ||
+    avatar.accountRole === undefined ||
+    isOfficialAppAdminRole(avatar.accountRole) ||
+    Boolean(avatar.isOfficialAdmin);
+  const effectiveFrameId = allowExclusiveFrame ? rawFrameId : undefined;
+  const isOfficialAdminFrame = effectiveFrameId === OFFICIAL_ADMIN_FRAME_ID;
+  const resolvedCustomImageUrl = isOfficialAdminFrame
+    ? OFFICIAL_ADMIN_FRAME_URL
+    : (frameImageUrl ?? getCustomShopItemImage(effectiveFrameId));
+  const resolvedSeatFrame = isOfficialAdminFrame
+    ? undefined
+    : resolveSeatFrameNumber(effectiveFrameId, seatFrameNumber ?? avatar.seatFrameNumber);
   const hasOverlayFrame = Boolean(resolvedCustomImageUrl || resolvedSeatFrame);
-  const frameSpriteSize = Math.round(size * 1.48);
-  const outerSize = hasOverlayFrame ? Math.ceil(size * 1.54) : size;
+  // Measured transparent circular aperture for OG VELOCITY OFFICIAL frame (1254x1254 RGBA PNG):
+  // inner rim diameter ~764px centered at (0.491, 0.496) so the circular avatar fits snugly without clipping or face overlap.
+  const isNewbieWelcomeFrame = effectiveFrameId === NEWBIE_WELCOME_FRAME_ID;
+  const fit = isOfficialAdminFrame
+    ? { scale: 1.63, cxPct: 0.491, cyPct: 0.496 }
+    : isNewbieWelcomeFrame
+      ? { scale: 1.56, cxPct: 0.5, cyPct: 0.435 }
+      : resolvedCustomImageUrl
+        ? { scale: 1.58, cxPct: 0.5, cyPct: 0.5 }
+        : (SEAT_FRAME_FIT_META[resolvedSeatFrame ?? 1] ?? { scale: 1.68, cxPct: 0.5, cyPct: 0.58 });
+  const frameSpriteSize = Math.round(size * fit.scale);
+  const frameOffsetX = (0.5 - fit.cxPct) * frameSpriteSize;
+  const frameOffsetY = (0.5 - fit.cyPct) * frameSpriteSize;
 
   return (
     <div
       className="relative inline-flex shrink-0 items-center justify-center overflow-visible select-none"
-      style={{ width: outerSize, height: outerSize }}
+      style={{ width: size, height: size }}
     >
       {hasOverlayFrame && (
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center overflow-visible"
+          className="pointer-events-none absolute top-1/2 left-1/2 z-20 flex items-center justify-center overflow-visible"
+          style={{
+            width: frameSpriteSize,
+            height: frameSpriteSize,
+            transform: `translate(calc(-50% + ${frameOffsetX.toFixed(1)}px), calc(-50% + ${frameOffsetY.toFixed(1)}px))`,
+          }}
         >
           <SeatFrameSpriteArt
             frameNumber={resolvedSeatFrame ?? 1}
@@ -132,13 +191,21 @@ export const AvatarArt: React.FC<AvatarArtProps> = ({
           {frameGlyph}
         </span>
       )}
-      {avatar.photoUrl ? (
-        <img
-          src={avatar.photoUrl}
-          alt={avatar.name}
+      {avatar.photoUrl && !photoFailed ? (
+        <div
           style={{ width: size, height: size, ...(hasOverlayFrame ? {} : (frameRingStyle() ?? {})) }}
-          className="relative z-10 rounded-full object-cover shadow-xl"
-        />
+          className="relative z-10 aspect-square overflow-hidden rounded-full bg-[#0D111D] shadow-xl"
+        >
+          <img
+            src={avatar.photoUrl}
+            alt={avatar.name}
+            loading="lazy"
+            decoding="async"
+            referrerPolicy="no-referrer"
+            onError={() => setPhotoFailed(true)}
+            className="h-full w-full object-cover object-center select-none"
+          />
+        </div>
       ) : (
         <svg
           width={size}

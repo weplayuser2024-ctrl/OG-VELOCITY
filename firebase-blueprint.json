@@ -15,12 +15,29 @@
       "type": "object",
       "properties": {
         "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "role": { "type": "string", "enum": ["super_admin", "admin", "moderator", "support_staff"] },
+        "role": { "type": "string", "enum": ["super_admin", "admin", "game_admin", "moderator", "support_staff"] },
         "active": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["uid", "role", "active", "createdAt"]
+    },
+    "AdminExclusiveFrame": {
+      "title": "AdminExclusiveFrame",
+      "description": "Permanent lifetime ownership record for Official App Admin and Super Admin exclusive animated frame.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "publicId": { "type": "string", "maxLength": 24, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "frameId": { "type": "string", "enum": ["frame-official-admin"] },
+        "role": { "type": "string", "enum": ["admin", "super_admin"] },
+        "permanent": { "type": "boolean" },
+        "active": { "type": "boolean" },
+        "assignedByUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "publicId", "frameId", "role", "permanent", "active", "createdAt", "updatedAt"]
     },
     "UserPublicProfile": {
       "title": "UserPublicProfile",
@@ -33,8 +50,17 @@
         "handle": { "type": "string", "minLength": 1, "maxLength": 48 },
         "photoUrl": { "type": "string", "maxLength": 1024 },
         "equippedFrameId": { "type": "string", "maxLength": 64 },
+        "gender": { "type": "string", "enum": ["Male", "Female", "Other"] },
+        "age": { "type": "integer" },
+        "profileCompleted": { "type": "boolean" },
         "vipLevel": { "type": "integer" },
         "charmLevel": { "type": "integer" },
+        "familyId": { "type": "string", "maxLength": 128 },
+        "familyCode": { "type": "string", "maxLength": 16 },
+        "familyName": { "type": "string", "maxLength": 64 },
+        "familySign": { "type": "string", "maxLength": 12 },
+        "familyLevel": { "type": "integer" },
+        "familyFrameId": { "type": "string", "maxLength": 64 },
         "online": { "type": "boolean" },
         "lastSeenAt": { "type": "string", "format": "date-time" },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -113,16 +139,321 @@
     },
     "DirectChatMessage": {
       "title": "DirectChatMessage",
-      "description": "Individual message inside a direct chat thread.",
+      "description": "Individual message inside a direct chat thread supporting text, images, emotes, and gifts.",
       "type": "object",
       "properties": {
         "senderUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "recipientUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "body": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "kind": { "type": "string", "enum": ["chat", "photo", "emote", "gift"] },
+        "imageUrl": { "type": "string", "maxLength": 2048 },
+        "emoteNumber": { "type": "integer" },
+        "giftId": { "type": "string", "maxLength": 64 },
+        "giftName": { "type": "string", "maxLength": 80 },
+        "giftCost": { "type": "integer" },
+        "giftCharm": { "type": "integer" },
+        "customMessage": { "type": "string", "maxLength": 80 },
         "createdAt": { "type": "string", "format": "date-time" },
         "readAt": { "type": "string", "format": "date-time" }
       },
       "required": ["senderUid", "recipientUid", "body", "createdAt"]
+    },
+    "VoiceRoomDoc": {
+      "title": "VoiceRoomDoc",
+      "description": "Real-time voice room state, Action Room top-middle seat, room level, and PTS summary.",
+      "type": "object",
+      "properties": {
+        "roomId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "roomCode": { "type": "string", "maxLength": 32 },
+        "title": { "type": "string", "maxLength": 80 },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "ownerPublicId": { "type": "string", "maxLength": 24 },
+        "adminUids": { "type": "array" },
+        "status": { "type": "string", "enum": ["active", "closed"] },
+        "roomMode": { "type": "string", "maxLength": 32 },
+        "roomLevel": { "type": "integer" },
+        "roomXp": { "type": "integer" },
+        "topMiddleSeatUid": { "type": "string", "maxLength": 128 },
+        "topMiddleSeatPublicId": { "type": "string", "maxLength": 24 },
+        "topMiddleSeatName": { "type": "string", "maxLength": 64 },
+        "topMiddleSeatPhotoUrl": { "type": "string", "maxLength": 1024 },
+        "topMiddleSeatVip": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["roomId", "ownerUid", "roomLevel", "roomXp", "updatedAt"]
+    },
+    "VoiceRoomSeatDoc": {
+      "title": "VoiceRoomSeatDoc",
+      "description": "Real-time seat occupancy document inside a Voice Room / Action Room.",
+      "type": "object",
+      "properties": {
+        "roomId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "seatId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "seatIndex": { "type": "integer" },
+        "occupantUid": { "type": "string", "maxLength": 128 },
+        "occupantPublicId": { "type": "string", "maxLength": 24 },
+        "occupantName": { "type": "string", "maxLength": 64 },
+        "occupantPhotoUrl": { "type": "string", "maxLength": 1024 },
+        "vipLevel": { "type": "integer" },
+        "familySign": { "type": "string", "maxLength": 12 },
+        "isMuted": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["roomId", "seatId", "seatIndex", "updatedAt"]
+    },
+    "VoiceRoomUserTagDoc": {
+      "title": "VoiceRoomUserTagDoc",
+      "description": "User-selected Relationship Room display tag (Bro, Bestie, Sister, Soulmate, Lover, Guardian).",
+      "type": "object",
+      "properties": {
+        "roomId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "publicId": { "type": "string", "maxLength": 24, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userName": { "type": "string", "maxLength": 64 },
+        "tag": { "type": "string", "enum": ["Bro", "Bestie", "Sister", "Sis", "Soulmate", "Soulmates", "Lover", "Guardian", "Confident", ""] },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["roomId", "uid", "publicId", "tag", "updatedAt"]
+    },
+    "VoiceRoomPointsDoc": {
+      "title": "VoiceRoomPointsDoc",
+      "description": "Synced Voice Room PTS earned by a participant.",
+      "type": "object",
+      "properties": {
+        "roomId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "publicId": { "type": "string", "maxLength": 24, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userName": { "type": "string", "maxLength": 64 },
+        "pts": { "type": "integer" },
+        "totalRoomPts": { "type": "integer" },
+        "lastReason": { "type": "string", "maxLength": 160 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["roomId", "uid", "publicId", "pts", "updatedAt"]
+    },
+    "GiftTransactionDoc": {
+      "title": "GiftTransactionDoc",
+      "description": "Immutable gift transaction record & notification trigger.",
+      "type": "object",
+      "properties": {
+        "txId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderPublicId": { "type": "string", "maxLength": 24 },
+        "senderName": { "type": "string", "maxLength": 64 },
+        "recipientUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "recipientPublicId": { "type": "string", "maxLength": 24 },
+        "recipientName": { "type": "string", "maxLength": 64 },
+        "giftId": { "type": "string", "maxLength": 64 },
+        "giftName": { "type": "string", "maxLength": 80 },
+        "quantity": { "type": "integer" },
+        "coinsSpent": { "type": "integer" },
+        "charmAwarded": { "type": "integer" },
+        "roomId": { "type": "string", "maxLength": 128 },
+        "customMessage": { "type": "string", "maxLength": 80 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["txId", "senderUid", "recipientUid", "giftId", "giftName", "quantity", "coinsSpent", "createdAt"]
+    },
+    "AppConfigDoc": {
+      "title": "AppConfigDoc",
+      "description": "Admin-managed global Voice Room PTS rules and runtime settings.",
+      "type": "object",
+      "properties": {
+        "configId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "voicePtsEnabled": { "type": "boolean" },
+        "voicePtsJoin": { "type": "integer" },
+        "voicePtsPerMinute": { "type": "integer" },
+        "voicePtsChat": { "type": "integer" },
+        "voicePtsEmote": { "type": "integer" },
+        "voicePtsGift": { "type": "integer" },
+        "voicePtsCooldownSec": { "type": "integer" },
+        "voicePtsDailyCap": { "type": "integer" },
+        "updatedByUid": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["configId", "voicePtsEnabled", "updatedAt"]
+    },
+    "FamilyDoc": {
+      "title": "FamilyDoc",
+      "description": "Real-time Family document mirror with 6-digit Family ID, Lv.1-20, Treasury, and Barrier.",
+      "type": "object",
+      "properties": {
+        "familyId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "familyCode": { "type": "string", "minLength": 6, "maxLength": 12 },
+        "name": { "type": "string", "minLength": 2, "maxLength": 64 },
+        "sign": { "type": "string", "minLength": 1, "maxLength": 12 },
+        "logoUrl": { "type": "string", "maxLength": 1024 },
+        "frameId": { "type": "string", "maxLength": 64 },
+        "decorationId": { "type": "string", "maxLength": 64 },
+        "intro": { "type": "string", "maxLength": 400 },
+        "announcement": { "type": "string", "maxLength": 400 },
+        "leaderUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "level": { "type": "integer" },
+        "totalActivity": { "type": "integer" },
+        "weeklyActivity": { "type": "integer" },
+        "treasuryFunds": { "type": "integer" },
+        "barrierCount": { "type": "integer" },
+        "protectionPoints": { "type": "integer" },
+        "memberCount": { "type": "integer" },
+        "maxMembers": { "type": "integer" },
+        "freeToJoin": { "type": "boolean" },
+        "approvalRequired": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["active", "suspended"] },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["familyId", "familyCode", "name", "sign", "leaderUid", "level", "weeklyActivity", "totalActivity", "updatedAt"]
+    },
+    "FamilyMemberDoc": {
+      "title": "FamilyMemberDoc",
+      "description": "Real-time Family member record with role and contribution stats.",
+      "type": "object",
+      "properties": {
+        "familyId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "maxLength": 64 },
+        "role": { "type": "string", "enum": ["leader", "deputy", "deputy_leader", "admin", "elder", "member"] },
+        "weeklyGoldDonated": { "type": "integer" },
+        "lifetimeGoldDonated": { "type": "integer" },
+        "weeklyActivityDonated": { "type": "integer" },
+        "lifetimeActivityDonated": { "type": "integer" },
+        "gachaCards": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["familyId", "uid", "role", "updatedAt"]
+    },
+    "FamilyMessageDoc": {
+      "title": "FamilyMessageDoc",
+      "description": "Real-time Family group chat message (text, image, emote, gift, system).",
+      "type": "object",
+      "properties": {
+        "familyId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "messageId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderName": { "type": "string", "maxLength": 64 },
+        "senderRole": { "type": "string", "enum": ["leader", "deputy", "deputy_leader", "admin", "elder", "member", "system"] },
+        "kind": { "type": "string", "enum": ["text", "image", "emote", "gift", "system"] },
+        "body": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "imageUrl": { "type": "string", "maxLength": 2048 },
+        "emoteId": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["familyId", "messageId", "senderUid", "senderName", "kind", "body", "createdAt"]
+    },
+    "FamilyNewsDoc": {
+      "title": "FamilyNewsDoc",
+      "description": "World and Family news feed item.",
+      "type": "object",
+      "properties": {
+        "newsId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "scope": { "type": "string", "enum": ["world", "family", "both"] },
+        "familyId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "familyName": { "type": "string", "maxLength": 64 },
+        "familyCode": { "type": "string", "maxLength": 12 },
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "actorName": { "type": "string", "maxLength": 64 },
+        "eventType": { "type": "string", "maxLength": 48 },
+        "title": { "type": "string", "maxLength": 160 },
+        "body": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["newsId", "scope", "familyId", "familyName", "eventType", "title", "body", "createdAt"]
+    },
+    "ManagedChestDoc": {
+      "title": "ManagedChestDoc",
+      "description": "Real-time Super Admin managed chest configuration synced to clients.",
+      "type": "object",
+      "properties": {
+        "chestId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 96 },
+        "description": { "type": "string", "maxLength": 400 },
+        "category": { "type": "string", "enum": ["global", "family", "event", "vip"] },
+        "coverImageUrl": { "type": "string", "maxLength": 2048 },
+        "closedImageUrl": { "type": "string", "maxLength": 2048 },
+        "openedImageUrl": { "type": "string", "maxLength": 2048 },
+        "openingAnimationStyle": { "type": "string", "maxLength": 48 },
+        "enabled": { "type": "boolean" },
+        "rewardCount": { "type": "integer" },
+        "updatedByUid": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["chestId", "name", "category", "enabled", "updatedAt"]
+    },
+    "ManagedGachaDoc": {
+      "title": "ManagedGachaDoc",
+      "description": "Real-time Super Admin managed gacha machine configuration synced to clients.",
+      "type": "object",
+      "properties": {
+        "gachaId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 96 },
+        "description": { "type": "string", "maxLength": 400 },
+        "coverImageUrl": { "type": "string", "maxLength": 2048 },
+        "openingAnimationStyle": { "type": "string", "maxLength": 48 },
+        "costCurrency": { "type": "string", "enum": ["gacha_cards", "coins"] },
+        "costPerSpin": { "type": "integer" },
+        "freeDailyAttempts": { "type": "integer" },
+        "dailySpinLimit": { "type": "integer" },
+        "enabled": { "type": "boolean" },
+        "rewardCount": { "type": "integer" },
+        "updatedByUid": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["gachaId", "name", "costCurrency", "enabled", "updatedAt"]
+    },
+    "RelationshipChestProgressDoc": {
+      "title": "RelationshipChestProgressDoc",
+      "description": "Permanent Firebase Firestore sync of mutual gifting charm progress and unlocked tiers for an active relationship pair.",
+      "type": "object",
+      "properties": {
+        "pairKey": { "type": "string", "minLength": 3, "maxLength": 256, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userAUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userBUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "cumulativeCharm": { "type": "integer", "minimum": 0, "maximum": 1000000000 },
+        "activeTagLabel": { "type": "string", "maxLength": 48 },
+        "unlockedTiers": {
+          "type": "array",
+          "items": { "type": "string", "enum": ["normal", "advance", "rare", "epic", "legendary"] },
+          "maxItems": 5
+        },
+        "roomId": { "type": "string", "maxLength": 96 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["pairKey", "userAUid", "userBUid", "cumulativeCharm", "unlockedTiers", "createdAt", "updatedAt"]
+    },
+    "RelationshipChestClaimDoc": {
+      "title": "RelationshipChestClaimDoc",
+      "description": "Immutable permanent record of a user claiming a Relationship Chest milestone (prevents duplicates across devices).",
+      "type": "object",
+      "properties": {
+        "claimId": { "type": "string", "minLength": 5, "maxLength": 256, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "pairKey": { "type": "string", "minLength": 3, "maxLength": 256, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "claimerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "partnerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "tierKey": { "type": "string", "enum": ["normal", "advance", "rare", "epic", "legendary"] },
+        "tierName": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "requiredCharm": { "type": "integer", "minimum": 0, "maximum": 1000000000 },
+        "cumulativeCharmAtClaim": { "type": "integer", "minimum": 0, "maximum": 1000000000 },
+        "rewardsSummary": { "type": "string", "maxLength": 320 },
+        "roomId": { "type": "string", "maxLength": 96 },
+        "claimedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["claimId", "pairKey", "claimerUid", "partnerUid", "tierKey", "tierName", "requiredCharm", "cumulativeCharmAtClaim", "claimedAt"]
+    },
+    "RoomChestClaimDoc": {
+      "title": "RoomChestClaimDoc",
+      "description": "Immutable permanent record of a user claiming a Room Chest slot for a reset cycle.",
+      "type": "object",
+      "properties": {
+        "claimId": { "type": "string", "minLength": 5, "maxLength": 220, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "claimerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "slotIndex": { "type": "integer", "minimum": 1, "maximum": 8 },
+        "slotName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "cycleKey": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "rewardsSummary": { "type": "string", "maxLength": 320 },
+        "roomId": { "type": "string", "maxLength": 96 },
+        "claimedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["claimId", "claimerUid", "slotIndex", "slotName", "cycleKey", "claimedAt"]
     }
   },
   "firestore": {
@@ -133,6 +464,10 @@
     "/admins/{userId}": {
       "schema": { "$ref": "#/entities/AdminMarker" },
       "description": "Admin role marker docs checked by isAdmin()."
+    },
+    "/adminExclusiveFrames/{userId}": {
+      "schema": { "$ref": "#/entities/AdminExclusiveFrame" },
+      "description": "Permanent lifetime ownership records for the Official Admin exclusive animated frame."
     },
     "/userPublicProfiles/{userId}": {
       "schema": { "$ref": "#/entities/UserPublicProfile" },
@@ -161,6 +496,66 @@
     "/chats/{chatId}/messages/{messageId}": {
       "schema": { "$ref": "#/entities/DirectChatMessage" },
       "description": "Private messages within a two-participant chat thread."
+    },
+    "/voiceRooms/{roomId}": {
+      "schema": { "$ref": "#/entities/VoiceRoomDoc" },
+      "description": "Voice Room & Action Room top-middle seat + PTS mirror."
+    },
+    "/voiceRooms/{roomId}/seats/{seatId}": {
+      "schema": { "$ref": "#/entities/VoiceRoomSeatDoc" },
+      "description": "Per-seat occupancy inside a Voice/Action Room."
+    },
+    "/voiceRooms/{roomId}/userTags/{userId}": {
+      "schema": { "$ref": "#/entities/VoiceRoomUserTagDoc" },
+      "description": "Per-user Relationship Room display tag."
+    },
+    "/voiceRooms/{roomId}/points/{userId}": {
+      "schema": { "$ref": "#/entities/VoiceRoomPointsDoc" },
+      "description": "Per-user Voice Room PTS progression."
+    },
+    "/giftTransactions/{txId}": {
+      "schema": { "$ref": "#/entities/GiftTransactionDoc" },
+      "description": "Immutable gift ledger & real-time gift notification feed."
+    },
+    "/appConfig/{configId}": {
+      "schema": { "$ref": "#/entities/AppConfigDoc" },
+      "description": "Admin-managed Voice Room PTS configuration."
+    },
+    "/families/{familyId}": {
+      "schema": { "$ref": "#/entities/FamilyDoc" },
+      "description": "Real-time Family document mirror."
+    },
+    "/families/{familyId}/members/{userId}": {
+      "schema": { "$ref": "#/entities/FamilyMemberDoc" },
+      "description": "Real-time Family member roster and donation stats."
+    },
+    "/families/{familyId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/FamilyMessageDoc" },
+      "description": "Real-time Family group chat messages."
+    },
+    "/familyNews/{newsId}": {
+      "schema": { "$ref": "#/entities/FamilyNewsDoc" },
+      "description": "Real-time World and Family news feed."
+    },
+    "/managedChests/{chestId}": {
+      "schema": { "$ref": "#/entities/ManagedChestDoc" },
+      "description": "Real-time Super Admin managed chests catalog mirror."
+    },
+    "/managedGachas/{gachaId}": {
+      "schema": { "$ref": "#/entities/ManagedGachaDoc" },
+      "description": "Real-time Super Admin managed gachas catalog mirror."
+    },
+    "/relationshipChestProgress/{pairKey}": {
+      "schema": { "$ref": "#/entities/RelationshipChestProgressDoc" },
+      "description": "Permanent mutual gifting charm progress and unlocked tiers for active relationship pairs."
+    },
+    "/relationshipChestClaims/{claimId}": {
+      "schema": { "$ref": "#/entities/RelationshipChestClaimDoc" },
+      "description": "Immutable Relationship Chest claim history records preventing duplicate claims."
+    },
+    "/roomChestClaims/{claimId}": {
+      "schema": { "$ref": "#/entities/RoomChestClaimDoc" },
+      "description": "Immutable Room Chest claim history records scoped per user, slot, and reset cycle."
     }
   }
 }

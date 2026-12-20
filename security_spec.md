@@ -8,6 +8,10 @@
 5. **Private Chat Master Gate & Friendship Boundary**: Subcollection `/chats/{chatId}/messages/{messageId}` enforces the Master Gate using `get()` on `/chats/{chatId}` verifying `request.auth.uid in chatDoc.participants`, `participants.size() == 2`, and `incoming().senderUid == request.auth.uid`.
 6. **Immutable Ownership & Server Timestamps**: Creation requires `createdAt == request.time`; updates require `updatedAt == request.time` and unchanged owner/author IDs.
 7. **ID & Payload Bounds**: Every document path variable passes `isValidId()` (`<= 128` chars, `^[a-zA-Z0-9_\-]+$`), every string has `.size()` bounds, and every write validates exact allowed keys via `hasAll` / `hasOnly` and `affectedKeys().hasOnly(...)`.
+8. **Action Room Top-Middle Seat Concurrency & Single Occupant**: In `/voiceRooms/{roomId}`, ANY verified user may claim the top-middle seat ONLY if `existing().topMiddleSeatUid == null` (or unset) and `incoming().topMiddleSeatUid == request.auth.uid`, and may vacate ONLY if `existing().topMiddleSeatUid == request.auth.uid`. Normal room listeners/guests cannot overwrite `ownerUid`, `roomMode`, or another user's seat.
+9. **Action Room User Tag Owner Isolation**: Users may write `/voiceRooms/{roomId}/userTags/{userId}` ONLY when `userId == request.auth.uid` and `tag in ['Bro', 'Sis', 'Soulmates', 'Bestie', 'Confident', '']`.
+10. **Gift Transaction Immutability**: `/giftTransactions/{txId}` can only be created with `incoming().senderUid == request.auth.uid` and `createdAt == request.time`; updates and deletes are strictly denied (`false`). Only `senderUid`, `recipientUid`, or admins can read.
+11. **Admin-Only App Config Writes**: `/appConfig/{configId}` writes are strictly restricted to `isAdmin()`.
 
 ## 2. "Dirty Dozen" Attack Payloads (Expected: `PERMISSION_DENIED`)
 1. Spoofed Admin Creation: Write `/admins/attackerUid` with `{ active: true }` as non-super-admin.
@@ -22,3 +26,7 @@
 10. Unbounded Participant Array: Create `/chats/chat1` with `participants: ['a','b','c','d']` (`size() > 2`).
 11. Unauthorized Chat Message Read/Write: `uidC` writes `/chats/uidA_uidB/messages/m1` with `senderUid: 'uidA'`.
 12. Fake Timestamp Backdating: Write message or profile with client-chosen `createdAt` not equal to `request.time`.
+13. Top-Middle Seat Hijack: `uidB` updates `/voiceRooms/r1` `topMiddleSeatUid` while `existing().topMiddleSeatUid == 'uidA'`.
+14. Spoofed User Tag Injection: `uidA` writes `/voiceRooms/r1/userTags/uidB` with `{ tag: 'Bro' }`.
+15. Gift Transaction Tampering: Sender `uidA` attempts `update` or `delete` on `/giftTransactions/tx1`.
+16. Non-Admin App Config Tampering: Normal user writes `/appConfig/voicePts` with `{ voicePtsJoin: 50000 }`.

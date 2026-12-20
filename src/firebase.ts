@@ -1,4 +1,4 @@
-import { initializeApp, getApps, getApp, type FirebaseApp } from 'firebase/app';
+import { initializeApp, getApps, getApp, type FirebaseApp } from '@firebase/app';
 import {
   browserLocalPersistence,
   browserSessionPersistence,
@@ -7,9 +7,11 @@ import {
   GoogleAuthProvider,
   indexedDBLocalPersistence,
   setPersistence,
+  signOut,
   type Auth,
-} from 'firebase/auth';
-import { doc, getDocFromServer, getFirestore, type Firestore } from 'firebase/firestore';
+} from '@firebase/auth';
+import { doc, getDocFromServer, getFirestore, type Firestore } from '@firebase/firestore';
+import { getStorage, type FirebaseStorage } from '@firebase/storage';
 import appletFirebaseConfig from '../firebase-applet-config.json';
 
 export const FIREBASE_PROJECT_ID = 'og-velocity';
@@ -96,6 +98,7 @@ let authInstance: Auth | null = null;
 let ogAuthInstance: Auth | null = null;
 let appletAuthInstance: Auth | null = null;
 let dbInstance: Firestore | null = null;
+let storageInstance: FirebaseStorage | null = null;
 let activeProjectId: string = preferOgVelocityInitially
   ? OG_VELOCITY_FIREBASE_CONFIG.projectId
   : APPLET_FIREBASE_CONFIG.projectId;
@@ -156,6 +159,7 @@ if (!configError) {
     dbInstance = APPLET_FIREBASE_CONFIG.firestoreDatabaseId
       ? getFirestore(appletApp, APPLET_FIREBASE_CONFIG.firestoreDatabaseId)
       : getFirestore(appletApp);
+    storageInstance = APPLET_FIREBASE_CONFIG.storageBucket ? getStorage(appletApp) : null;
 
     persistenceReady = Promise.all([
       configureAuthPersistence(ogAuthInstance),
@@ -198,12 +202,55 @@ export function getAllAuthInstances(): Auth[] {
   return list;
 }
 
+export async function signOutAllFirebaseInstances(): Promise<void> {
+  const instances = getAllAuthInstances();
+  await Promise.all(
+    instances.map((inst) => signOut(inst).catch(() => undefined))
+  );
+}
+
+export async function signOutOtherFirebaseInstances(keepAuth: Auth | null): Promise<void> {
+  const instances = getAllAuthInstances().filter((inst) => inst !== keepAuth);
+  await Promise.all(
+    instances.map((inst) => (inst.currentUser ? signOut(inst).catch(() => undefined) : Promise.resolve()))
+  );
+}
+
+export function createFreshGoogleProvider(): GoogleAuthProvider {
+  const fresh = new GoogleAuthProvider();
+  fresh.setCustomParameters({ prompt: 'select_account' });
+  fresh.addScope('email');
+  fresh.addScope('profile');
+  return fresh;
+}
+
+export function createFreshFacebookProvider(): FacebookAuthProvider {
+  const fresh = new FacebookAuthProvider();
+  fresh.addScope('public_profile');
+  fresh.addScope('email');
+  return fresh;
+}
+
 export function isFirestoreActiveForAuth(): boolean {
   return Boolean(
     dbInstance &&
       appletAuthInstance?.currentUser &&
       appletAuthInstance.currentUser.emailVerified
   );
+}
+
+export function isFirebaseStorageAvailable(): boolean {
+  return Boolean(
+    storageInstance &&
+      appletAuthInstance?.currentUser &&
+      appletAuthInstance.currentUser.emailVerified
+  );
+}
+
+export function getAppletFirebaseUid(): string | null {
+  return appletAuthInstance?.currentUser?.emailVerified
+    ? appletAuthInstance.currentUser.uid
+    : null;
 }
 
 export async function resolveAuthForCurrentDomain(): Promise<{
@@ -213,6 +260,66 @@ export async function resolveAuthForCurrentDomain(): Promise<{
   currentHost: string;
 }> {
   const currentHost = typeof window !== 'undefined' ? window.location.hostname.toLowerCase() : '';
+  const cacheKey = `ogv_domain_check_${currentHost}`;
+  const applyDomainPayload = (data: {
+    preferredProjectId?: string;
+    isDomainAuthorized?: boolean;
+    authorizedProjects?: string[];
+  }) => {
+    const authorizedProjects = Array.isArray(data.authorizedProjects) ? data.authorizedProjects : [];
+    if (authorizedProjects.includes(OG_VELOCITY_FIREBASE_CONFIG.projectId) && ogAuthInstance) {
+      authInstance = ogAuthInstance;
+      activeProjectId = OG_VELOCITY_FIREBASE_CONFIG.projectId;
+      return {
+        auth: authInstance,
+        projectId: activeProjectId,
+        isDomainAuthorized: true,
+        currentHost,
+      };
+    }
+    if (authorizedProjects.includes(APPLET_FIREBASE_CONFIG.projectId) && appletAuthInstance) {
+      authInstance = appletAuthInstance;
+      activeProjectId = APPLET_FIREBASE_CONFIG.projectId;
+      return {
+        auth: authInstance,
+        projectId: activeProjectId,
+        isDomainAuthorized: true,
+        currentHost,
+      };
+    }
+    if (typeof data.isDomainAuthorized === 'boolean' && !data.isDomainAuthorized) {
+      return {
+        auth: authInstance,
+        projectId: activeProjectId,
+        isDomainAuthorized: false,
+        currentHost,
+      };
+    }
+    return null;
+  };
+
+  if (typeof window !== 'undefined') {
+    try {
+      const cachedRaw = window.sessionStorage.getItem(cacheKey);
+      if (cachedRaw) {
+        const parsed = JSON.parse(cachedRaw) as {
+          expiresAt?: number;
+          data?: {
+            preferredProjectId?: string;
+            isDomainAuthorized?: boolean;
+            authorizedProjects?: string[];
+          };
+        };
+        if (parsed?.data && Number(parsed.expiresAt || 0) > Date.now()) {
+          const resolved = applyDomainPayload(parsed.data);
+          if (resolved) return resolved;
+        }
+      }
+    } catch {
+      // Ignore storage errors
+    }
+  }
+
   try {
     const resp = await fetch('/api/auth/domain-check');
     if (resp.ok) {
@@ -221,35 +328,18 @@ export async function resolveAuthForCurrentDomain(): Promise<{
         isDomainAuthorized?: boolean;
         authorizedProjects?: string[];
       };
-      const authorizedProjects = Array.isArray(data.authorizedProjects) ? data.authorizedProjects : [];
-      if (authorizedProjects.includes(OG_VELOCITY_FIREBASE_CONFIG.projectId) && ogAuthInstance) {
-        authInstance = ogAuthInstance;
-        activeProjectId = OG_VELOCITY_FIREBASE_CONFIG.projectId;
-        return {
-          auth: authInstance,
-          projectId: activeProjectId,
-          isDomainAuthorized: true,
-          currentHost,
-        };
+      if (typeof window !== 'undefined') {
+        try {
+          window.sessionStorage.setItem(
+            cacheKey,
+            JSON.stringify({ expiresAt: Date.now() + 5 * 60_000, data })
+          );
+        } catch {
+          // Ignore storage quota errors
+        }
       }
-      if (authorizedProjects.includes(APPLET_FIREBASE_CONFIG.projectId) && appletAuthInstance) {
-        authInstance = appletAuthInstance;
-        activeProjectId = APPLET_FIREBASE_CONFIG.projectId;
-        return {
-          auth: authInstance,
-          projectId: activeProjectId,
-          isDomainAuthorized: true,
-          currentHost,
-        };
-      }
-      if (typeof data.isDomainAuthorized === 'boolean' && !data.isDomainAuthorized) {
-        return {
-          auth: authInstance,
-          projectId: activeProjectId,
-          isDomainAuthorized: false,
-          currentHost,
-        };
-      }
+      const resolved = applyDomainPayload(data);
+      if (resolved) return resolved;
     }
   } catch {
     // Fallback to hostname-selected Auth instance
@@ -294,6 +384,7 @@ export const appletAuth = appletAuthInstance;
 export const googleProvider = provider;
 export const facebookProvider = fbProvider;
 export const db = dbInstance;
+export const storage = storageInstance;
 export const firebaseConfigError = configError;
 export const firebasePersistenceReady = persistenceReady;
 

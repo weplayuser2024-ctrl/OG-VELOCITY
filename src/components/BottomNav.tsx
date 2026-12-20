@@ -1,5 +1,5 @@
 import React from 'react';
-import { Compass, DoorOpen, Home, MessageCircle, User } from 'lucide-react';
+import { Compass, Home, MessageCircle, Mic, User } from 'lucide-react';
 import type { NavSection } from '../types';
 
 interface BottomNavProps {
@@ -9,11 +9,11 @@ interface BottomNavProps {
 }
 
 const BOTTOM_ITEMS: { id: NavSection; label: string; icon: React.ReactNode }[] = [
-  { id: 'home', label: 'Home', icon: <Home className="h-4.5 w-4.5" /> },
-  { id: 'rooms', label: 'Voice Room', icon: <DoorOpen className="h-4.5 w-4.5" /> },
-  { id: 'chat', label: 'Chats', icon: <MessageCircle className="h-4.5 w-4.5" /> },
-  { id: 'discover', label: 'Discover', icon: <Compass className="h-4.5 w-4.5" /> },
-  { id: 'me', label: 'Me', icon: <User className="h-4.5 w-4.5" /> },
+  { id: 'home', label: 'Home', icon: <Home className="h-[18px] w-[18px]" /> },
+  { id: 'rooms', label: 'Voice Room', icon: <Mic className="h-[18px] w-[18px]" /> },
+  { id: 'chat', label: 'Chat', icon: <MessageCircle className="h-[18px] w-[18px]" /> },
+  { id: 'discover', label: 'Discover', icon: <Compass className="h-[18px] w-[18px]" /> },
+  { id: 'me', label: 'Me', icon: <User className="h-[18px] w-[18px]" /> },
 ];
 
 export const BottomNav: React.FC<BottomNavProps> = ({
@@ -24,9 +24,11 @@ export const BottomNav: React.FC<BottomNavProps> = ({
   return (
     <nav
       aria-label="Bottom Navigation"
-      className="fixed right-0 bottom-0 left-0 z-40 border-t border-cyan-500/15 bg-[#0A101D]/95 px-3 py-2 backdrop-blur-md"
+      className="pointer-events-none fixed inset-x-0 bottom-0 z-[85] px-2.5 pb-[max(0.5rem,env(safe-area-inset-bottom))] sm:px-4"
     >
-      <div className="mx-auto grid max-w-2xl grid-cols-5 gap-1">
+      <div
+        className="pointer-events-auto mx-auto grid w-full max-w-xl grid-cols-5 items-center gap-0.5 rounded-[22px] border border-purple-400/20 bg-[#11152c]/95 px-1.5 py-1 shadow-[0_8px_28px_rgba(0,0,0,0.72)] backdrop-blur-md"
+      >
         {BOTTOM_ITEMS.map((item) => {
           const isActive = activeSection === item.id;
           return (
@@ -34,23 +36,29 @@ export const BottomNav: React.FC<BottomNavProps> = ({
               key={item.id}
               type="button"
               onClick={() => onNavigate(item.id)}
-              className="flex min-h-[46px] flex-col items-center justify-center gap-1 rounded-2xl px-1 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap"
+              className={`relative flex min-h-[46px] min-w-0 flex-col items-center justify-center gap-1 rounded-[16px] px-0.5 pt-1 pb-2 text-[9.5px] leading-none font-semibold tracking-tight whitespace-nowrap transition-colors sm:px-1 sm:text-[10.5px] ${
+                isActive
+                  ? 'text-violet-300'
+                  : 'text-slate-400 hover:bg-white/5 hover:text-white'
+              }`}
             >
-              <div
-                className={`relative flex h-8 w-12 items-center justify-center rounded-full transition-colors ${
-                  isActive
-                    ? 'bg-gradient-to-br from-cyan-500 to-teal-400 text-slate-950 shadow-md shadow-cyan-500/25'
-                    : 'text-slate-400 hover:bg-white/5 hover:text-white'
-                }`}
-              >
+              <div className="relative flex h-[18px] w-[18px] items-center justify-center">
                 {item.icon}
                 {item.id === 'chat' && unreadChats > 0 && (
-                  <span className="absolute -top-1 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-rose-500 px-1 font-mono-tabular text-[9px] font-bold text-white">
-                    {unreadChats > 9 ? '9+' : unreadChats}
+                  <span className="absolute -top-1.5 -right-2.5 flex h-3.5 min-w-[16px] items-center justify-center rounded-full bg-rose-500 px-1 font-mono-tabular text-[8.5px] font-extrabold text-white shadow-sm">
+                    {unreadChats > 99 ? '99+' : unreadChats}
                   </span>
                 )}
               </div>
-              <span className={isActive ? 'text-cyan-300' : 'text-slate-400'}>{item.label}</span>
+              <span className={`max-w-full truncate ${isActive ? 'font-bold' : 'font-medium'}`}>
+                {item.label}
+              </span>
+              {isActive && (
+                <span
+                  aria-hidden="true"
+                  className="absolute bottom-1 left-1/2 h-[2.5px] w-5 -translate-x-1/2 rounded-full bg-violet-400 sm:w-6"
+                />
+              )}
             </button>
           );
         })}

@@ -1,0 +1,46 @@
+# ==============================================================================
+# OG VELOCITY Optional Caddy 2 Reverse Proxy (Automatic Let's Encrypt HTTPS)
+# Use this ONLY if you prefer Caddy over Nginx + Certbot.
+# Note: When using Caddy, if LiveKit built-in TURN/TLS (port 5349) needs a cert,
+# point deploy/livekit.yaml turn.cert_file/key_file to Caddy's certificate store
+# or issue a Certbot cert for turn.yourdomain.com.
+# ==============================================================================
+
+{
+    email admin@yourdomain.com
+}
+
+app.yourdomain.com {
+    encode zstd gzip
+
+    header {
+        Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
+        X-Content-Type-Options "nosniff"
+        X-Frame-Options "SAMEORIGIN"
+        Referrer-Policy "strict-origin-when-cross-origin"
+        -Server
+    }
+
+    request_body {
+        max_size 25MB
+    }
+
+    reverse_proxy 127.0.0.1:3000 {
+        flush_interval -1
+        header_up X-Real-IP {remote_host}
+        header_up X-Forwarded-Proto {scheme}
+    }
+}
+
+livekit.yourdomain.com {
+    header {
+        Strict-Transport-Security "max-age=31536000; includeSubDomains"
+        -Server
+    }
+
+    reverse_proxy 127.0.0.1:7880 {
+        flush_interval -1
+        header_up X-Real-IP {remote_host}
+        header_up X-Forwarded-Proto {scheme}
+    }
+}
